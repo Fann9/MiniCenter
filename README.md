@@ -1,69 +1,37 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | ----- |
+# BH1750 光照测试
 
-# Hello World Example
+ESP32 通过 I²C 读取 ROHM BH1750FVI-TR（WSOF-6）的 16 位光照数据。UART0 保留原有的输入回显，并以 9600 baud、8N1 每秒输出一条照度读数。
 
-Starts a FreeRTOS task to print "Hello World".
+## 接线与地址
 
-## Build on another computer
+| 信号 | ESP32 接线 |
+| --- | --- |
+| VCC | 3.3 V |
+| GND | GND |
+| SDA | GPIO21 |
+| SCL | GPIO22 |
 
-Install ESP-IDF 6.0 and its toolchain for ESP32. On Linux or macOS, open a
-terminal in the project directory, replace `/path/to/esp-idf` with your own
-installation path, and run:
+SDA 和 SCL 与 `humi` 分支相同，各接一个到 3.3 V 的上拉电阻。若模块或底板已有上拉，使用现有的上拉即可。
+
+ADDR 为低电平时，7 位 I²C 地址为 `0x23`。ADDR 为高电平时，地址为 `0x5C`。程序先探测 `0x23`，无应答时再探测 `0x5C`。裸芯片的 DVI（5 脚）同时是 I²C 逻辑参考和复位端。按手册的 VCC/DVI 上电时序设计，确保 VCC 上电后 DVI 保持低电平至少 1 µs。 [ROHM BH1750FVI 技术手册，第 6、10、13 页](https://www.mouser.com/datasheet/2/348/bh1750fvi-e-186247.pdf#page=6)
+
+## 编译和测试
+
+使用 ESP-IDF 6.0 的 ESP32 工具链。从新的终端在工程目录运行以下命令，替换 SDK 路径和串口号。在 Windows 上用 ESP-IDF 终端，直接执行 `idf.py` 命令。
 
 ```bash
 source /path/to/esp-idf/export.sh
 idf.py build
+idf.py -p PORT flash monitor
 ```
 
-On Windows, open an ESP-IDF terminal, change to the project directory, and run
-`idf.py build`. The shared `sdkconfig` selects the `esp32` target and preserves
-the project's firmware settings. Set your local ESP-IDF path and serial port
-in the ESP-IDF extension if you use VS Code.
+新检出时，ESP-IDF 从 `sdkconfig.defaults` 生成本机 `sdkconfig`。启动后应看到实际响应的 I²C 地址和每秒一条照度读数，例如：
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
-
-## How to use example
-
-Follow detailed instructions provided specifically for this example.
-
-Select the instructions depending on Espressif chip installed on your development board:
-
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
-
-
-## Example folder contents
-
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
-
-ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
-
-Below is short explanation of remaining files in the project folder.
-
-```
-├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
-├── main
-│   ├── CMakeLists.txt
-│   └── hello_world_main.c
-└── README.md                  This is the file you are currently reading
+```text
+I (...) bh1750_test: BH1750 ready at 0x23 (SDA GPIO21, SCL GPIO22)
+I (...) bh1750_test: Illuminance: 125.00 lx
 ```
 
-For more information on structure and contents of ESP-IDF projects, please refer to Section [Build System](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/build-system.html) of the ESP-IDF Programming Guide.
+遮住传感器后读数应降低，移开遮挡后应回升。若初始化失败，检查供电、共地、上拉和 ADDR 电平后重新复位。
 
-## Troubleshooting
-
-* Program upload failure
-
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
-    * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
-
-## Technical support and feedback
-
-Please use the following feedback channels:
-
-* For technical queries, go to the [esp32.com](https://esp32.com/) forum
-* For a feature request or bug report, create a [GitHub issue](https://github.com/espressif/esp-idf/issues)
-
-We will get back to you as soon as possible.
+固件发送 `0x10` 启动连续高分辨率测量，等待 200 ms 后首次读取。结果高字节在前，以默认测量时间寄存器设置按 `raw / 1.2` 换算为 lx。 [ROHM BH1750FVI 技术手册，第 7 页](https://www.mouser.com/datasheet/2/348/bh1750fvi-e-186247.pdf#page=7)
