@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "ble_test.h"
 #include "driver/uart.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
@@ -71,4 +72,5 @@ void app_main(void)
 
     configASSERT(xTaskCreate(uart_echo_task, "uart_echo", 3072, NULL, 5,
                              NULL) == pdPASS);
+    ble_run_test();
 }
