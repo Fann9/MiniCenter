@@ -13,14 +13,26 @@ installation path, and run:
 
 ```bash
 source /path/to/esp-idf/export.sh
+idf.py set-target esp32
 idf.py build
 ```
 
-On Windows, open an ESP-IDF terminal, change to the project directory, and run
-`idf.py build`. On a fresh checkout, ESP-IDF generates a local `sdkconfig` from
-the shared `sdkconfig.defaults`, which selects the `esp32` target and sets the
-console to 9600 baud. Set your local ESP-IDF path and serial port in the ESP-IDF
-extension if you use VS Code.
+On Windows, run the idf.py commands from an ESP-IDF terminal. In VS Code,
+select the ESP32 target and configure your local ESP-IDF path and serial port.
+
+Use `idf.py set-target esp32` on a fresh checkout. ESP-IDF generates a local
+`sdkconfig`. For the board's serial tests, create a local `sdkconfig.defaults`
+with these settings before generating `sdkconfig`:
+
+```ini
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=9600
+CONFIG_ESPTOOLPY_MONITOR_BAUD=9600
+CONFIG_FREERTOS_HZ=1000
+```
+
+Both local files are ignored by Git.
 
 ## AHT20 读数测试
 

@@ -1,6 +1,7 @@
 # ESP-IDF build output and local configuration
 /build/
 /sdkconfig
+/sdkconfig.defaults
 /sdkconfig.old
 
 # Local ESP-IDF activation and VS Code settings
