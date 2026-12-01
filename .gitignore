@@ -1,0 +1,14 @@
+# ESP-IDF build output and configuration backups
+/build/
+/sdkconfig.old
+
+# Local ESP-IDF activation and VS Code settings
+/export_idf.sh
+/.vscode
+
+# Python test caches
+__pycache__/
+.pytest_cache/
+
+/.codex
+/.agents
