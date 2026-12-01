@@ -1,9 +1,9 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | ----- |
+| Supported target | ESP32 |
+| ---------------- | ----- |
 
-# Hello World Example
+# MiniCenter Firmware
 
-Starts a FreeRTOS task to print "Hello World".
+The firmware echoes serial input on UART0 and runs an AHT20 temperature and humidity test.
 
 ## Build on another computer
 
@@ -21,21 +21,18 @@ On Windows, open an ESP-IDF terminal, change to the project directory, and run
 the project's firmware settings. Set your local ESP-IDF path and serial port
 in the ESP-IDF extension if you use VS Code.
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+## AHT20 读数测试
 
-## How to use example
+1. 按 SENSOR 页接线。AHT20 的 VDD 接 `3V3`，GND 共地，SDA 接 `GPIO21`，SCL 接 `GPIO22`。SDA 和 SCL 各通过一颗 4.7 kΩ 电阻上拉到 `3V3`。
+2. 用 ESP-IDF 插件编译并烧录，打开 **9600 baud** 串口监视器并复位。启动时应显示 `AHT20 ready at 0x38`，随后每两秒输出类似 `Temperature: 24.60 C, humidity: 51.20 %RH` 的读数。
+3. 在室温下连续观察至少 10 组读数，确认没有 I²C 或 CRC 报错。把拧干的湿纸巾靠近传感器开口，避免接触芯片，观察湿度上升，移开后观察回落。有参考温湿度计时，可在同一位置对比稳定读数。
+4. 启动时报 `ESP_ERR_NOT_FOUND` 时，检查 3V3、共地、SDA/SCL 是否接反，以及两根线上是否有外部上拉。读数时报 `ESP_ERR_INVALID_CRC` 时，优先检查接线和总线干扰。`ESP_ERR_INVALID_STATE` 表示芯片返回的校准或 OTP 校验状态无效，本次读数不采用。
 
-Follow detailed instructions provided specifically for this example.
+`main` 建立 I²C 总线并调用 `aht20_init()` 和 `aht20_read()`，协议实现集中在 `components/aht20/aht20.c`。测量流程以[奥松 AHT20 B5 手册](https://aosong.com/userfiles/files/media/AHT20%E6%B8%A9%E6%B9%BF%E5%BA%A6%E4%BC%A0%E6%84%9F%E5%99%A8%E8%AF%B4%E6%98%8E%E4%B9%A6%E4%B8%AD%E6%96%87%E7%89%88%20B5-202406.pdf#page=11)为准。
 
-Select the instructions depending on Espressif chip installed on your development board:
+## Project layout
 
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
-
-
-## Example folder contents
-
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
+The project keeps its existing `hello_world` build name.
 
 ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
 
@@ -43,7 +40,11 @@ Below is short explanation of remaining files in the project folder.
 
 ```
 ├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
+├── components
+│   └── aht20
+│       ├── CMakeLists.txt
+│       ├── aht20.c
+│       └── include/aht20.h
 ├── main
 │   ├── CMakeLists.txt
 │   └── hello_world_main.c
