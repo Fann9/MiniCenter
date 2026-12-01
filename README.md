@@ -1,9 +1,6 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | ----- |
+# MiniCenter 板载功放测试
 
-# Hello World Example
-
-Starts a FreeRTOS task to print "Hello World".
+ESP32 通过 I²S 向板载 MAX98357AETE+T 发送测试音。UART0 保留 9600 baud 串口回显。
 
 ## Build on another computer
 
@@ -34,49 +31,20 @@ CONFIG_FREERTOS_HZ=1000
 
 Both local files are ignored by Git.
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+## 接线与信号
 
-## How to use example
+| ESP32 GPIO | MAX98357A 引脚 | 信号 |
+| --- | --- | --- |
+| GPIO14 | 16 | BCLK，约 1.536 MHz |
+| GPIO13 | 14 | LRCLK，48 kHz |
+| GPIO19 | 1 | DIN，ESP32 输出音频数据 |
 
-Follow detailed instructions provided specifically for this example.
+功放使用板载 5 V 供电，与 ESP32 共地。8 Ω / 2 W 扬声器的两根线分别接 `OUTP` 和 `OUTN`，两端都应与 GND 隔离。AUDIO 页的 `GAIN_SLOT` 直连 VDD，对应 6 dB 增益。`SD_MODE` 由板上电阻设定。固件将相同的单声道样本写到两个 I²S 时隙，适配左声道、右声道或左右平均输出。
 
-Select the instructions depending on Espressif chip installed on your development board:
+`main` 调用 [I²S 测试组件](components/iis/iis_audio_test.c)。ESP32 作为 I²S 主机，以 Philips 标准格式发送 48 kHz、16 位、双时隙 PCM，提供 BCLK 和 LRCLK。MAX98357A 无需 MCLK 或 I²C 配置。[Analog Devices 功放手册](https://www.analog.com/media/en/technical-documentation/data-sheets/max98357a-max98357b.pdf) · [ESP-IDF I²S 文档](https://docs.espressif.com/projects/esp-idf/en/v6.0/esp32/api-reference/peripherals/i2s.html)
 
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
+## 上板测试
 
-
-## Example folder contents
-
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
-
-ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
-
-Below is short explanation of remaining files in the project folder.
-
-```
-├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
-├── main
-│   ├── CMakeLists.txt
-│   └── hello_world_main.c
-└── README.md                  This is the file you are currently reading
-```
-
-For more information on structure and contents of ESP-IDF projects, please refer to Section [Build System](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/build-system.html) of the ESP-IDF Programming Guide.
-
-## Troubleshooting
-
-* Program upload failure
-
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
-    * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
-
-## Technical support and feedback
-
-Please use the following feedback channels:
-
-* For technical queries, go to the [esp32.com](https://esp32.com/) forum
-* For a feature request or bug report, create a [GitHub issue](https://github.com/espressif/esp-idf/issues)
-
-We will get back to you as soon as possible.
+1. 接好扬声器后编译并烧录，打开 9600 baud 串口监视器。启动后应看到 `I2S ready`。
+2. 检查扬声器是否循环播放低音 400 Hz 和高音 800 Hz。每个音持续 300 ms，中间停 150 ms，一轮后停 750 ms。串口会在每轮输出 `playing 400 Hz then 800 Hz`。
+3. 有日志但扬声器无声时，先确认功放有 5 V 供电、`SD_MODE` 已使能，并检查扬声器是否接在 `OUTP` 与 `OUTN` 之间。用逻辑分析仪核对 BCLK、LRCLK 的频率及 DIN 在发声段是否有数据。串口日志可用于确认 I²S 驱动状态，声音仍需在板上确认。

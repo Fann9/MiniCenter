@@ -8,6 +8,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "iis_audio_test.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 9600
@@ -71,4 +72,5 @@ void app_main(void)
 
     configASSERT(xTaskCreate(uart_echo_task, "uart_echo", 3072, NULL, 5,
                              NULL) == pdPASS);
+    iis_run_audio_test();
 }
