@@ -21,11 +21,26 @@ ADDR 为低电平时，7 位 I²C 地址为 `0x23`。ADDR 为高电平时，地�
 
 ```bash
 source /path/to/esp-idf/export.sh
+idf.py set-target esp32
 idf.py build
 idf.py -p PORT flash monitor
 ```
 
-新检出时，ESP-IDF 从 `sdkconfig.defaults` 生成本机 `sdkconfig`。启动后应看到实际响应的 I²C 地址和每秒一条照度读数，例如：
+Use `idf.py set-target esp32` on a fresh checkout. ESP-IDF generates a local
+`sdkconfig`. For the board's serial tests, create a local `sdkconfig.defaults`
+with these settings before generating `sdkconfig`:
+
+```ini
+CONFIG_IDF_TARGET="esp32"
+CONFIG_ESP_CONSOLE_UART_CUSTOM=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=9600
+CONFIG_ESPTOOLPY_MONITOR_BAUD=9600
+CONFIG_FREERTOS_HZ=1000
+```
+
+Both local files are ignored by Git.
+
+启动后应看到实际响应的 I²C 地址和每秒一条照度读数，例如：
 
 ```text
 I (...) bh1750_test: BH1750 ready at 0x23 (SDA GPIO21, SCL GPIO22)
