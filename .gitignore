@@ -4,6 +4,7 @@
 
 # Local ESP-IDF activation and VS Code settings
 /export_idf.sh
+/.esp-idf-local/
 /.vscode
 
 # Python test caches
