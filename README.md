@@ -17,9 +17,10 @@ idf.py build
 ```
 
 On Windows, open an ESP-IDF terminal, change to the project directory, and run
-`idf.py build`. The shared `sdkconfig` selects the `esp32` target and preserves
-the project's firmware settings. Set your local ESP-IDF path and serial port
-in the ESP-IDF extension if you use VS Code.
+`idf.py build`. On a fresh checkout, ESP-IDF generates a local `sdkconfig` from
+the shared `sdkconfig.defaults`, which selects the `esp32` target and sets the
+console to 9600 baud. Set your local ESP-IDF path and serial port in the ESP-IDF
+extension if you use VS Code.
 
 ## AHT20 读数测试
 
