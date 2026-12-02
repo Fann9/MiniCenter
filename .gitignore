@@ -3,6 +3,8 @@
 /sdkconfig
 /sdkconfig.defaults
 /sdkconfig.old
+/managed_components/
+/components/house_mqtt/mqtt_local_config.h
 
 # Local ESP-IDF activation and VS Code settings
 /export_idf.sh
