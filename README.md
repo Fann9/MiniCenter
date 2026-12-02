@@ -6,6 +6,7 @@
 Reads temperature and humidity from the AHT20 and illuminance from the
 BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to send
 VOFA+ FireWater frames and echo input lines.
+The board's GPIO32 LED alternates between one second on and one second off.
 
 ## Build on another computer
 
@@ -69,7 +70,8 @@ Below is short explanation of remaining files in the project folder.
 ├── CMakeLists.txt
 ├── components
 │   ├── aht20                  AHT20 I²C driver
-│   └── bh1750                 BH1750 I²C driver
+│   ├── bh1750                 BH1750 I²C driver
+│   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output
 ├── main
 │   ├── CMakeLists.txt

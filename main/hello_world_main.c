@@ -13,6 +13,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "status_led.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 115200
@@ -24,6 +25,7 @@
 #define SENSOR_I2C_SDA GPIO_NUM_21
 #define SENSOR_I2C_SCL GPIO_NUM_22
 #define SENSOR_SAMPLE_RATE_HZ 3
+#define STATUS_LED_TOGGLE_INTERVAL_MS 1000
 
 typedef struct {
     uint32_t sequence;
@@ -224,9 +226,18 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE));
+    ESP_ERROR_CHECK(status_led_init());
 
     BaseType_t uart_task_result = xTaskCreate(uart_task, "serial", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
     ESP_ERROR_CHECK(sensor_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+
+    bool led_on = false;
+    TickType_t last_toggle = xTaskGetTickCount();
+    while (true) {
+        xTaskDelayUntil(&last_toggle, pdMS_TO_TICKS(STATUS_LED_TOGGLE_INTERVAL_MS));
+        led_on = !led_on;
+        ESP_ERROR_CHECK(status_led_set(led_on));
+    }
 }
