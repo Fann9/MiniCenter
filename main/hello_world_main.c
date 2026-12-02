@@ -63,7 +63,7 @@ static void __attribute__((format(printf, 1, 2))) uart_sendf(const char *format,
 static void uart_report_setup(const sensor_sample_t *sample)
 {
     if (sample->bus_status != ESP_OK) {
-        uart_sendf("I2C bus setup failed: %s\r\n", esp_err_to_name(sample->bus_status));
+        uart_sendf("I2C bus setup failed (%s)\r\n", esp_err_to_name(sample->bus_status));
         return;
     }
 
@@ -71,14 +71,14 @@ static void uart_report_setup(const sensor_sample_t *sample)
         uart_sendf("AHT20 ready at 0x%02X (SDA GPIO%d, SCL GPIO%d)\r\n",
                    (unsigned int)AHT20_I2C_ADDRESS, SENSOR_I2C_SDA, SENSOR_I2C_SCL);
     } else {
-        uart_sendf("AHT20 setup failed: %s\r\n", esp_err_to_name(sample->aht20_init_status));
+        uart_sendf("AHT20 setup failed (%s)\r\n", esp_err_to_name(sample->aht20_init_status));
     }
 
     if (sample->bh1750_init_status == ESP_OK) {
         uart_sendf("BH1750 ready at 0x%02X (SDA GPIO%d, SCL GPIO%d)\r\n",
                    (unsigned int)sample->bh1750_address, SENSOR_I2C_SDA, SENSOR_I2C_SCL);
     } else {
-        uart_sendf("BH1750 setup failed: %s\r\n", esp_err_to_name(sample->bh1750_init_status));
+        uart_sendf("BH1750 setup failed (%s)\r\n", esp_err_to_name(sample->bh1750_init_status));
     }
 }
 
@@ -88,21 +88,18 @@ static void uart_report_readings(const sensor_sample_t *sample)
         return;
     }
 
-    if (sample->aht20_init_status == ESP_OK) {
-        if (sample->aht20_read_status == ESP_OK) {
-            uart_sendf("Temperature: %.2f C, humidity: %.2f %%RH\r\n",
-                       sample->aht20.temperature_c, sample->aht20.relative_humidity_pct);
-        } else {
-            uart_sendf("AHT20 read failed: %s\r\n", esp_err_to_name(sample->aht20_read_status));
-        }
+    if (sample->aht20_init_status == ESP_OK && sample->aht20_read_status == ESP_OK &&
+        sample->bh1750_init_status == ESP_OK && sample->bh1750_read_status == ESP_OK) {
+        uart_sendf("sensors:%.2f,%.2f,%.2f\r\n", sample->aht20.temperature_c,
+                   sample->aht20.relative_humidity_pct, sample->illuminance_lx);
+        return;
     }
 
-    if (sample->bh1750_init_status == ESP_OK) {
-        if (sample->bh1750_read_status == ESP_OK) {
-            uart_sendf("Illuminance: %.2f lx\r\n", sample->illuminance_lx);
-        } else {
-            uart_sendf("BH1750 read failed: %s\r\n", esp_err_to_name(sample->bh1750_read_status));
-        }
+    if (sample->aht20_init_status == ESP_OK && sample->aht20_read_status != ESP_OK) {
+        uart_sendf("AHT20 read failed (%s)\r\n", esp_err_to_name(sample->aht20_read_status));
+    }
+    if (sample->bh1750_init_status == ESP_OK && sample->bh1750_read_status != ESP_OK) {
+        uart_sendf("BH1750 read failed (%s)\r\n", esp_err_to_name(sample->bh1750_read_status));
     }
 }
 

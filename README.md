@@ -4,8 +4,8 @@
 # MiniCenter Firmware
 
 Reads temperature and humidity from the AHT20 and illuminance from the
-BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to report
-the readings and echo input lines.
+BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to send
+VOFA+ FireWater frames and echo input lines.
 
 ## Build on another computer
 
@@ -34,19 +34,22 @@ not respond. [ROHM BH1750FVI datasheet, page 10](https://www.mouser.com/datashee
 Replace `PORT` with the board's serial port and run:
 
 ```bash
-idf.py -p PORT flash monitor --monitor-baud 115200
+idf.py -p PORT flash
 ```
 
-After `AHT20 ready at 0x38` and `BH1750 ready at 0x23`, expect about three
-pairs of readings per second:
+In VOFA+, select the serial port, set it to 115200 baud, 8N1, and select the
+**FireWater** data engine. Bind `ch0` to temperature (°C), `ch1` to relative
+humidity (%RH), and `ch2` to illuminance (lx). Each complete sample produces
+one comma-separated frame ending in `\r\n`. [VOFA+ FireWater format](https://vofa.plus/docs/learning/dataengines/firewater/)
 
 ```text
-Temperature: 24.60 C, humidity: 51.20 %RH
-Illuminance: 125.00 lx
+sensors:24.60,51.20,125.00
 ```
 
-Cover the BH1750 and verify the illuminance drops. Type a line and press Enter
-to check UART echo.
+If either sensor cannot provide a fresh reading, that cycle omits the
+FireWater frame. Startup and read errors appear as text diagnostics. Cover
+the BH1750 and verify that `ch2` drops. To check UART echo, send a text line
+such as `ping` followed by a newline.
 
 
 ## Example folder contents
