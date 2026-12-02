@@ -19,6 +19,7 @@
 #include "mqtt_client.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "status_led.h"
 
 #if __has_include("mqtt_local_config.h")
 #include "mqtt_local_config.h"
@@ -83,23 +84,6 @@ static bool has_nested_values(const char *json, int length)
     return false;
 }
 
-static bool is_environment_request(int length)
-{
-    // App requests are flat objects. Bound parser stack use on invalid input as well.
-    if (memchr(request, '\0', length) || has_nested_values(request, length)) {
-        return false;
-    }
-    request[length] = '\0';
-    const char *end;
-    cJSON *json = cJSON_ParseWithLengthOpts(request, (size_t)length + 1, &end, true);
-    const cJSON *house = cJSON_GetObjectItemCaseSensitive(json, "houseNumber");
-    const cJSON *type = cJSON_GetObjectItemCaseSensitive(json, "commandType");
-    bool matches = cJSON_IsObject(json) && cJSON_IsString(house) && strcmp(house->valuestring, HOUSE_NUMBER) == 0 &&
-                   cJSON_IsString(type) && strcmp(type->valuestring, "data") == 0;
-    cJSON_Delete(json);
-    return matches;
-}
-
 static void send_environment(esp_mqtt_client_handle_t mqtt)
 {
     house_mqtt_sample_t sample;
@@ -125,6 +109,46 @@ static void send_environment(esp_mqtt_client_handle_t mqtt)
     }
 }
 
+static bool json_string_is(const cJSON *json, const char *key, const char *value)
+{
+    const cJSON *field = cJSON_GetObjectItemCaseSensitive(json, key);
+    return cJSON_IsString(field) && strcmp(field->valuestring, value) == 0;
+}
+
+static void apply_bedroom_switch(const cJSON *json)
+{
+    bool on = json_string_is(json, "switch", "on");
+    if (!on && !json_string_is(json, "switch", "off")) {
+        return;
+    }
+
+    esp_err_t err = status_led_set(on);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Bedroom LED %s", on ? "on" : "off");
+    } else {
+        ESP_LOGW(TAG, "Set bedroom LED: %s", esp_err_to_name(err));
+    }
+}
+
+static void handle_request(esp_mqtt_client_handle_t mqtt, int length)
+{
+    // App requests are flat objects. Bound parser stack use on invalid input as well.
+    if (memchr(request, '\0', length) || has_nested_values(request, length)) {
+        return;
+    }
+    request[length] = '\0';
+    const char *end;
+    cJSON *json = cJSON_ParseWithLengthOpts(request, (size_t)length + 1, &end, true);
+    if (cJSON_IsObject(json) && json_string_is(json, "houseNumber", HOUSE_NUMBER)) {
+        if (json_string_is(json, "commandType", "data")) {
+            send_environment(mqtt);
+        } else if (json_string_is(json, "commandType", "mode") && json_string_is(json, "device", "卧室的灯")) {
+            apply_bedroom_switch(json);
+        }
+    }
+    cJSON_Delete(json);
+}
+
 static void receive_request(esp_mqtt_event_handle_t event)
 {
     if (event->current_data_offset == 0) {
@@ -148,9 +172,7 @@ static void receive_request(esp_mqtt_event_handle_t event)
     request_received += event->data_len;
     if (request_received == request_length) {
         request_length = 0;
-        if (is_environment_request(request_received)) {
-            send_environment(event->client);
-        }
+        handle_request(event->client, request_received);
     }
 }
 

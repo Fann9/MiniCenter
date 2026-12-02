@@ -52,7 +52,7 @@ the BH1750 and verify that `ch2` drops. To check UART echo, send a text line
 such as `ping` followed by a newline.
 
 
-## MQTT 环境数据
+## MQTT 环境数据与卧室灯
 
 ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房屋编号 `01`。设备订阅 `sm01`，收到该房屋的 `data` 请求后，向 `smr01` 发布最新一组完整的温度、湿度和照度。所有字段都是字符串，`noise` 固定为 `"00"`，`pressure` 和 `concentration` 留空。
 
@@ -76,6 +76,12 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
 
+卧室开关也走 `sm01`。设备核对房屋编号 `01`、`commandType` 为 `"mode"`、`device` 为 `"卧室的灯"`，根据 `switch` 的 `"on"` 或 `"off"` 更新板载 GPIO32 LED。LED 上电默认熄灭，保持最后一次有效指令的状态。灯控在串口记录执行情况，`smr01` 用于环境数据回包。
+
+```json
+{"houseNumber":"01","commandType":"mode","device":"卧室的灯","switch":"on","color":"","mode":""}
+```
+
 ## Example folder contents
 
 [hello_world_main.c](main/hello_world_main.c) starts a sensor task that owns
@@ -94,7 +100,8 @@ Below is short explanation of remaining files in the project folder.
 ├── components
 │   ├── aht20                  AHT20 I²C driver
 │   ├── bh1750                 BH1750 I²C driver
-│   └── house_mqtt             Wi-Fi, MQTT and saved broker settings
+│   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
+│   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output
 ├── main
 │   ├── CMakeLists.txt

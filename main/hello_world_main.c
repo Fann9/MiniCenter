@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
+#include "status_led.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 115200
@@ -296,6 +297,7 @@ void app_main(void)
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE));
 
+    ESP_ERROR_CHECK(status_led_init());
     esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
     if (mqtt_status != ESP_OK) {
         uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
