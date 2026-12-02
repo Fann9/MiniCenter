@@ -1,6 +1,6 @@
 # MiniCenter BLE 透传测试
 
-ESP32 通过 UART1 控制板载 MX-02P，由模块连接 MiniLight 并发送一条开灯指令。UART0 保留 9600 baud 回显和测试日志。
+ESP32 通过 UART1 控制板载 MX-02P，由模块连接 MiniLight 并发送一条开灯指令。UART0 保留 115200 baud 回显和测试日志。
 
 ## Build on another computer
 
@@ -24,8 +24,8 @@ with these settings before generating `sdkconfig`:
 ```ini
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESP_CONSOLE_UART_CUSTOM=y
-CONFIG_ESP_CONSOLE_UART_BAUDRATE=9600
-CONFIG_ESPTOOLPY_MONITOR_BAUD=9600
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+CONFIG_ESPTOOLPY_MONITOR_BAUD=115200
 CONFIG_FREERTOS_HZ=1000
 ```
 
@@ -46,7 +46,7 @@ MiniLight 的 BLE 广播名是 `xixi_kanbudaowo`，GATT 服务为 `0xFFF0`，写
 
 ## 上板验证
 
-1. 断开手机与 MiniLight 的现有连接。给两块板重新上电，打开 MiniCenter 的 9600 baud 串口监视器。每次复测都重新给 MiniCenter 上电，让 ESP32 和 MX-02P 一起重启。
+1. 断开手机与 MiniLight 的现有连接。给两块板重新上电，打开 MiniCenter 的 115200 baud 串口监视器。每次复测都重新给 MiniCenter 上电，让 ESP32 和 MX-02P 一起重启。
 2. 检查日志里的 `+VER:`、`+UUIDS:` 和 `+UUIDW:`。测试先确认模块配置，再扫描并连接唯一匹配的广播名，核对模块回报的 MAC 和当前连接。扫描不到时，用手机核对广播名 `xixi_kanbudaowo` 后断开手机。
 3. 连接确认后，程序通过串口一次写入 `EE 05 FF FF FF FF` 六个字节。只有 AT 命令带 `\r\n`，开灯帧按原始二进制发出。看到 `UART sent` 后，以 MiniLight 的 5 颗灯珠全白作为验收结果。这个灯控命令没有应用层回包，串口没有额外回读是正常情况。
 
