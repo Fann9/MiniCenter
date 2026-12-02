@@ -1,6 +1,6 @@
 # MiniCenter 板载功放测试
 
-ESP32 通过 I²S 向板载 MAX98357AETE+T 发送测试音。UART0 保留 9600 baud 串口回显。
+ESP32 通过 I²S 向板载 MAX98357AETE+T 发送测试音。UART0 保留 115200 baud 串口回显。
 
 ## Build on another computer
 
@@ -24,8 +24,8 @@ with these settings before generating `sdkconfig`:
 ```ini
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESP_CONSOLE_UART_CUSTOM=y
-CONFIG_ESP_CONSOLE_UART_BAUDRATE=9600
-CONFIG_ESPTOOLPY_MONITOR_BAUD=9600
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+CONFIG_ESPTOOLPY_MONITOR_BAUD=115200
 CONFIG_FREERTOS_HZ=1000
 ```
 
@@ -45,6 +45,6 @@ Both local files are ignored by Git.
 
 ## 上板测试
 
-1. 接好扬声器后编译并烧录，打开 9600 baud 串口监视器。启动后应看到 `I2S ready`。
+1. 接好扬声器后编译并烧录，打开 115200 baud 串口监视器。启动后应看到 `I2S ready`。
 2. 检查扬声器是否循环播放低音 400 Hz 和高音 800 Hz。每个音持续 300 ms，中间停 150 ms，一轮后停 750 ms。串口会在每轮输出 `playing 400 Hz then 800 Hz`。
 3. 有日志但扬声器无声时，先确认功放有 5 V 供电、`SD_MODE` 已使能，并检查扬声器是否接在 `OUTP` 与 `OUTN` 之间。用逻辑分析仪核对 BCLK、LRCLK 的频率及 DIN 在发声段是否有数据。串口日志可用于确认 I²S 驱动状态，声音仍需在板上确认。
