@@ -27,8 +27,8 @@ with these settings before generating `sdkconfig`:
 ```ini
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESP_CONSOLE_UART_CUSTOM=y
-CONFIG_ESP_CONSOLE_UART_BAUDRATE=9600
-CONFIG_ESPTOOLPY_MONITOR_BAUD=9600
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+CONFIG_ESPTOOLPY_MONITOR_BAUD=115200
 CONFIG_FREERTOS_HZ=1000
 ```
 
@@ -37,7 +37,7 @@ Both local files are ignored by Git.
 ## AHT20 读数测试
 
 1. 按 SENSOR 页接线。AHT20 的 VDD 接 `3V3`，GND 共地，SDA 接 `GPIO21`，SCL 接 `GPIO22`。SDA 和 SCL 各通过一颗 4.7 kΩ 电阻上拉到 `3V3`。
-2. 用 ESP-IDF 插件编译并烧录，打开 **9600 baud** 串口监视器并复位。启动时应显示 `AHT20 ready at 0x38`，随后每两秒输出类似 `Temperature: 24.60 C, humidity: 51.20 %RH` 的读数。
+2. 用 ESP-IDF 插件编译并烧录，打开 **115200 baud** 串口监视器并复位。启动时应显示 `AHT20 ready at 0x38`，随后每两秒输出类似 `Temperature: 24.60 C, humidity: 51.20 %RH` 的读数。
 3. 在室温下连续观察至少 10 组读数，确认没有 I²C 或 CRC 报错。把拧干的湿纸巾靠近传感器开口，避免接触芯片，观察湿度上升，移开后观察回落。有参考温湿度计时，可在同一位置对比稳定读数。
 4. 启动时报 `ESP_ERR_NOT_FOUND` 时，检查 3V3、共地、SDA/SCL 是否接反，以及两根线上是否有外部上拉。读数时报 `ESP_ERR_INVALID_CRC` 时，优先检查接线和总线干扰。`ESP_ERR_INVALID_STATE` 表示芯片返回的校准或 OTP 校验状态无效，本次读数不采用。
 
