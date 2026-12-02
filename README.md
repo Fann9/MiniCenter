@@ -24,8 +24,8 @@ with these settings before generating `sdkconfig`:
 ```ini
 CONFIG_IDF_TARGET="esp32"
 CONFIG_ESP_CONSOLE_UART_CUSTOM=y
-CONFIG_ESP_CONSOLE_UART_BAUDRATE=9600
-CONFIG_ESPTOOLPY_MONITOR_BAUD=9600
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+CONFIG_ESPTOOLPY_MONITOR_BAUD=115200
 CONFIG_FREERTOS_HZ=1000
 ```
 
@@ -44,7 +44,7 @@ Both local files are ignored by Git.
 | RDX | 9 | 10 kΩ 上拉到 3V3 |
 | DB0～DB7 | 11～18 | GPIO23、27、25、2、12、33、5、15 |
 
-1. 编译、烧录并打开 9600 baud 串口监视器。
+1. 编译、烧录并打开 115200 baud 串口监视器。
 2. 上电后观察 LCD 是否依次全屏显示红、绿、蓝，每色约 1 秒，三秒一轮。确认四边都填满，颜色均匀。串口应依次显示 `frame sent: red`、`frame sent: green`、`frame sent: blue`。
 3. 仅背光亮时检查排线方向、IM1/IM2、RESX、RDX，并确认 WRX 有写脉冲。串口日志表示 ESP32 已发送画面。画面有边带或颜色不匹配时，先核对 DB0～DB7，再核对代码中的列偏移、RGB/BGR 和反色设置。
 

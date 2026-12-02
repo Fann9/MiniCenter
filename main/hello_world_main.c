@@ -11,7 +11,7 @@
 #include "lcd_color_test.h"
 
 #define UART_PORT UART_NUM_0
-#define UART_BAUD_RATE 9600
+#define UART_BAUD_RATE 115200
 #define UART_RX_BUFFER_SIZE 2048
 #define LINE_BUFFER_SIZE 1024
 
