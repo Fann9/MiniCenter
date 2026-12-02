@@ -1,38 +1,135 @@
 /* SPDX-License-Identifier: CC0-1.0 */
 
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
+#include "aht20.h"
 #include "bh1750.h"
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
 #include "esp_err.h"
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 115200
 #define UART_RX_BUFFER_SIZE 2048
+#define UART_TX_BUFFER_SIZE 2048
+#define UART_RX_WAIT_MS 20
 #define LINE_BUFFER_SIZE 1024
 
 #define SENSOR_I2C_SDA GPIO_NUM_21
 #define SENSOR_I2C_SCL GPIO_NUM_22
-#define BH1750_SAMPLE_PERIOD_MS 1000
+#define SENSOR_SAMPLE_RATE_HZ 3
 
-static const char *const TAG = "bh1750_test";
+typedef struct {
+    uint32_t sequence;
+    esp_err_t bus_status;
+    esp_err_t aht20_init_status;
+    esp_err_t bh1750_init_status;
+    esp_err_t aht20_read_status;
+    esp_err_t bh1750_read_status;
+    uint16_t bh1750_address;
+    aht20_sample_t aht20;
+    double illuminance_lx;
+} sensor_sample_t;
 
-static void uart_echo_task(void *arg)
+static sensor_sample_t latest_sample;
+static portMUX_TYPE sample_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void publish_sample(sensor_sample_t *sample)
+{
+    ++sample->sequence;
+    taskENTER_CRITICAL(&sample_lock);
+    latest_sample = *sample;
+    taskEXIT_CRITICAL(&sample_lock);
+}
+
+static void __attribute__((format(printf, 1, 2))) uart_sendf(const char *format, ...)
+{
+    char message[160];
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(message, sizeof(message), format, args);
+    va_end(args);
+    if (length > 0 && (size_t)length < sizeof(message)) {
+        uart_write_bytes(UART_PORT, message, (size_t)length);
+    }
+}
+
+static void uart_report_setup(const sensor_sample_t *sample)
+{
+    if (sample->bus_status != ESP_OK) {
+        uart_sendf("I2C bus setup failed: %s\r\n", esp_err_to_name(sample->bus_status));
+        return;
+    }
+
+    if (sample->aht20_init_status == ESP_OK) {
+        uart_sendf("AHT20 ready at 0x%02X (SDA GPIO%d, SCL GPIO%d)\r\n",
+                   (unsigned int)AHT20_I2C_ADDRESS, SENSOR_I2C_SDA, SENSOR_I2C_SCL);
+    } else {
+        uart_sendf("AHT20 setup failed: %s\r\n", esp_err_to_name(sample->aht20_init_status));
+    }
+
+    if (sample->bh1750_init_status == ESP_OK) {
+        uart_sendf("BH1750 ready at 0x%02X (SDA GPIO%d, SCL GPIO%d)\r\n",
+                   (unsigned int)sample->bh1750_address, SENSOR_I2C_SDA, SENSOR_I2C_SCL);
+    } else {
+        uart_sendf("BH1750 setup failed: %s\r\n", esp_err_to_name(sample->bh1750_init_status));
+    }
+}
+
+static void uart_report_readings(const sensor_sample_t *sample)
+{
+    if (sample->bus_status != ESP_OK) {
+        return;
+    }
+
+    if (sample->aht20_init_status == ESP_OK) {
+        if (sample->aht20_read_status == ESP_OK) {
+            uart_sendf("Temperature: %.2f C, humidity: %.2f %%RH\r\n",
+                       sample->aht20.temperature_c, sample->aht20.relative_humidity_pct);
+        } else {
+            uart_sendf("AHT20 read failed: %s\r\n", esp_err_to_name(sample->aht20_read_status));
+        }
+    }
+
+    if (sample->bh1750_init_status == ESP_OK) {
+        if (sample->bh1750_read_status == ESP_OK) {
+            uart_sendf("Illuminance: %.2f lx\r\n", sample->illuminance_lx);
+        } else {
+            uart_sendf("BH1750 read failed: %s\r\n", esp_err_to_name(sample->bh1750_read_status));
+        }
+    }
+}
+
+static void uart_task(void *arg)
 {
     uint8_t line[LINE_BUFFER_SIZE];
     size_t line_length = 0;
     bool previous_was_cr = false;
     uint8_t received[64];
+    uint32_t last_sequence = 0;
+    bool report_setup = true;
 
     while (true) {
+        taskENTER_CRITICAL(&sample_lock);
+        const sensor_sample_t sample = latest_sample;
+        taskEXIT_CRITICAL(&sample_lock);
+        if (sample.sequence != last_sequence) {
+            if (report_setup) {
+                uart_report_setup(&sample);
+                report_setup = false;
+            }
+            uart_report_readings(&sample);
+            last_sequence = sample.sequence;
+        }
+
         int count = uart_read_bytes(UART_PORT, received, sizeof(received),
-                                    pdMS_TO_TICKS(100));
+                                    pdMS_TO_TICKS(UART_RX_WAIT_MS) + 1);
         for (int i = 0; i < count; ++i) {
             uint8_t ch = received[i];
 
@@ -60,7 +157,7 @@ static void uart_echo_task(void *arg)
     }
 }
 
-static void bh1750_test(void)
+static void sensor_task(void *arg)
 {
     const i2c_master_bus_config_t bus_config = {
         .i2c_port = I2C_NUM_0,
@@ -69,30 +166,47 @@ static void bh1750_test(void)
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .glitch_ignore_cnt = 7,
     };
+    sensor_sample_t sample = {0};
     i2c_master_bus_handle_t bus;
-    ESP_ERROR_CHECK(i2c_new_master_bus(&bus_config, &bus));
-
-    i2c_master_dev_handle_t device;
-    uint16_t address;
-    esp_err_t err = bh1750_init(bus, &device, &address);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "BH1750 setup failed: %s", esp_err_to_name(err));
-        ESP_ERROR_CHECK(i2c_del_master_bus(bus));
+    sample.bus_status = i2c_new_master_bus(&bus_config, &bus);
+    if (sample.bus_status != ESP_OK) {
+        publish_sample(&sample);
+        vTaskDelete(NULL);
         return;
     }
 
-    ESP_LOGI(TAG, "BH1750 ready at 0x%02X (SDA GPIO%d, SCL GPIO%d)",
-             (unsigned int)address, SENSOR_I2C_SDA, SENSOR_I2C_SCL);
-    TickType_t last_sample = xTaskGetTickCount();
+    i2c_master_dev_handle_t aht20 = NULL;
+    i2c_master_dev_handle_t bh1750 = NULL;
+    sample.aht20_init_status = aht20_init(bus, &aht20);
+    sample.bh1750_init_status = bh1750_init(bus, &bh1750, &sample.bh1750_address);
+    if (sample.aht20_init_status != ESP_OK && sample.bh1750_init_status != ESP_OK) {
+        i2c_del_master_bus(bus);
+        publish_sample(&sample);
+        vTaskDelete(NULL);
+        return;
+    }
+
+    TickType_t sample_time = xTaskGetTickCount();
+    TickType_t remainder = 0;
     while (true) {
-        double illuminance_lx;
-        err = bh1750_read(device, &illuminance_lx);
-        if (err == ESP_OK) {
-            ESP_LOGI(TAG, "Illuminance: %.2f lx", illuminance_lx);
-        } else {
-            ESP_LOGW(TAG, "BH1750 read failed: %s", esp_err_to_name(err));
+        if (sample.aht20_init_status == ESP_OK) {
+            sample.aht20_read_status = aht20_read(aht20, &sample.aht20);
         }
-        xTaskDelayUntil(&last_sample, pdMS_TO_TICKS(BH1750_SAMPLE_PERIOD_MS));
+        if (sample.bh1750_init_status == ESP_OK) {
+            sample.bh1750_read_status = bh1750_read(bh1750, &sample.illuminance_lx);
+        }
+        publish_sample(&sample);
+
+        // Carry fractional ticks so three sampling periods add up to one second.
+        TickType_t period = configTICK_RATE_HZ / SENSOR_SAMPLE_RATE_HZ;
+        remainder += configTICK_RATE_HZ % SENSOR_SAMPLE_RATE_HZ;
+        if (remainder >= SENSOR_SAMPLE_RATE_HZ) {
+            ++period;
+            remainder -= SENSOR_SAMPLE_RATE_HZ;
+        }
+        if (xTaskDelayUntil(&sample_time, period) == pdFALSE) {
+            sample_time = xTaskGetTickCount();
+        }
     }
 }
 
@@ -107,15 +221,15 @@ void app_main(void)
         .source_clk = UART_SCLK_DEFAULT,
     };
 
-    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUFFER_SIZE, 0,
+    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, UART_RX_BUFFER_SIZE, UART_TX_BUFFER_SIZE,
                                         0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_PORT, &uart_config));
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE));
 
-    BaseType_t echo_task_result = xTaskCreate(uart_echo_task, "uart_echo", 3072,
-                                            NULL, 5, NULL);
-    ESP_ERROR_CHECK(echo_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-    bh1750_test();
+    BaseType_t uart_task_result = xTaskCreate(uart_task, "serial", 4096, NULL, 5, NULL);
+    ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
+    ESP_ERROR_CHECK(sensor_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
