@@ -1,9 +1,10 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | ----- |
+| Supported target | ESP32 |
+| ---------------- | ----- |
 
-# Hello World Example
+# MiniCenter Firmware
 
-Starts a FreeRTOS task to print "Hello World".
+Reads illuminance from the BH1750FVI-TR over I²C and reports it once per second.
+UART0 uses 115200 baud, 8N1, and also echoes input lines.
 
 ## Build on another computer
 
@@ -13,24 +14,30 @@ installation path, and run:
 
 ```bash
 source /path/to/esp-idf/export.sh
-idf.py build
+idf.py -D IDF_TARGET=esp32 build
 ```
 
-On Windows, open an ESP-IDF terminal, change to the project directory, and run
-`idf.py build`. The shared `sdkconfig` selects the `esp32` target and preserves
-the project's firmware settings. Set your local ESP-IDF path and serial port
-in the ESP-IDF extension if you use VS Code.
-
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+On Windows, open an ESP-IDF terminal and run the same `idf.py` command in the
+project directory. Use `idf.py build` for subsequent builds. Git ignores the
+generated `sdkconfig` and any local `sdkconfig.defaults`. Set your local
+ESP-IDF path and serial port in the ESP-IDF extension if you use VS Code.
 
 ## How to use example
 
-Follow detailed instructions provided specifically for this example.
+Connect SDA to GPIO21 and SCL to GPIO22. Use 3.3 V for the sensor supply,
+share ground with the ESP32, and ensure both bus lines are pulled up to 3.3 V.
+The board ties ADDR low for the 7-bit address `0x23`. The firmware also tries
+`0x5C` if `0x23` does not respond. [ROHM BH1750FVI datasheet, page 10](https://www.mouser.com/datasheet/2/348/bh1750fvi-e-186247.pdf#page=10)
 
-Select the instructions depending on Espressif chip installed on your development board:
+Replace `PORT` with the board's serial port and run:
 
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
+```bash
+idf.py -p PORT flash monitor --monitor-baud 115200
+```
+
+After `BH1750 ready at 0x23`, expect readings such as `Illuminance: 125.00 lx`.
+Cover the sensor and verify the reading drops. Type a line and press Enter to
+check UART echo.
 
 
 ## Example folder contents
@@ -43,7 +50,7 @@ Below is short explanation of remaining files in the project folder.
 
 ```
 ├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
+├── pytest_hello_world.py      Hardware test for periodic illuminance output
 ├── main
 │   ├── CMakeLists.txt
 │   └── hello_world_main.c
@@ -54,10 +61,10 @@ For more information on structure and contents of ESP-IDF projects, please refer
 
 ## Troubleshooting
 
-* Program upload failure
-
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
-    * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
+- If the upload fails, check the USB connection and the selected serial port.
+- If the monitor output is garbled, match the ESP-IDF console and monitor baud
+  rates to the application's 115200 baud in `menuconfig` and rebuild.
+- If the sensor probe fails, check power, ground, SDA/SCL pull-ups and ADDR.
 
 ## Technical support and feedback
 
