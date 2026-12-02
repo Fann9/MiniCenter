@@ -42,7 +42,10 @@ check UART echo.
 
 ## Example folder contents
 
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
+[hello_world_main.c](main/hello_world_main.c) configures the board's I²C bus,
+schedules readings, and handles serial output. The reusable
+[BH1750 component](components/bh1750) provides `bh1750_init()` to attach to an
+existing I²C bus and `bh1750_read()` to return the latest reading in lux.
 
 ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
 
@@ -50,6 +53,8 @@ Below is short explanation of remaining files in the project folder.
 
 ```
 ├── CMakeLists.txt
+├── components
+│   └── bh1750                 BH1750 I²C driver
 ├── pytest_hello_world.py      Hardware test for periodic illuminance output
 ├── main
 │   ├── CMakeLists.txt
@@ -64,7 +69,7 @@ For more information on structure and contents of ESP-IDF projects, please refer
 - If the upload fails, check the USB connection and the selected serial port.
 - If the monitor output is garbled, match the ESP-IDF console and monitor baud
   rates to the application's 115200 baud in `menuconfig` and rebuild.
-- If the sensor probe fails, check power, ground, SDA/SCL pull-ups and ADDR.
+- If sensor setup fails, check power, ground, SDA/SCL pull-ups and ADDR.
 
 ## Technical support and feedback
 
