@@ -22,10 +22,12 @@
 #define MX_MAC_LENGTH 12
 #define MX_REPLY_MS 1000
 #define MX_SCAN_MS 8000
+#define MX_SCAN_LOG_ROWS 6
 #define MX_CONNECT_MS 12000
 
 static const char *const TAG = "mx02p_test";
-static const char target_name[] = "xixi_kanbudaowo";
+static const char target_name[] = "xixi_kanbudaow";
+static const char target_mac[] = "0C3D5EC3BECD";
 
 typedef struct {
     char mac[MX_MAC_LENGTH + 1];
@@ -124,25 +126,37 @@ static esp_err_t scan_target(scan_peer_t *target)
     static const char command[] = "AT+SCAN=1\r\n";
     ESP_RETURN_ON_ERROR(write_uart(command, sizeof(command) - 1), TAG, "start BLE scan");
     char line[MX_LINE_SIZE];
+    unsigned rows = 0;
+    unsigned decoded_rows = 0;
     const TickType_t start = xTaskGetTickCount();
     while (read_line(line, start, pdMS_TO_TICKS(MX_SCAN_MS))) {
         if (strcmp(line, "+SCAN END") == 0) {
+            ESP_LOGI(TAG, "Scan complete: %u device rows decoded, %u lines received", decoded_rows, rows);
             return target->mac[0] ? ESP_OK : ESP_ERR_NOT_FOUND;
         }
         if (strcmp(line, "ERROR") == 0) {
             return ESP_ERR_INVALID_RESPONSE;
         }
-
-        scan_peer_t peer = {0};
-        char name[64];
-        int rssi;
-        if (sscanf(line, "%12[0-9a-fA-F] %u %d %63[^\r\n]", peer.mac, &peer.address_type, &rssi, name) != 4 ||
-            strlen(peer.mac) != MX_MAC_LENGTH || peer.address_type > 1 || strcmp(name, target_name) != 0) {
+        if (strcmp(line, "+SCAN:") == 0) {
             continue;
         }
-        ESP_RETURN_ON_FALSE(!target->mac[0] || (strcasecmp(target->mac, peer.mac) == 0 &&
-                                             target->address_type == peer.address_type),
-                            ESP_ERR_INVALID_STATE, TAG, "multiple devices advertising as %s", target_name);
+        if (++rows <= MX_SCAN_LOG_ROWS || strncasecmp(line, target_mac, MX_MAC_LENGTH) == 0) {
+            ESP_LOGI(TAG, "AT scan reply: %s", line);
+        }
+
+        scan_peer_t peer = {0};
+        int rssi;
+        // The MX-02P scan response may omit the advertised name.
+        if (sscanf(line, "%12[0-9a-fA-F] %u %d", peer.mac, &peer.address_type, &rssi) != 3 ||
+            strlen(peer.mac) != MX_MAC_LENGTH || peer.address_type > 1) {
+            continue;
+        }
+        ++decoded_rows;
+        if (strcasecmp(peer.mac, target_mac) != 0) {
+            continue;
+        }
+        ESP_RETURN_ON_FALSE(!target->mac[0] || target->address_type == peer.address_type,
+                            ESP_ERR_INVALID_STATE, TAG, "conflicting address types for %s", target_mac);
         *target = peer;
     }
     return ESP_ERR_TIMEOUT;
@@ -162,6 +176,7 @@ static esp_err_t connect_target(const scan_peer_t *target)
     int length = snprintf(command, sizeof(command), "AT+CONN=%s,%u\r\n", target->mac, target->address_type);
     ESP_RETURN_ON_FALSE(length > 0 && (size_t)length < sizeof(command), ESP_ERR_INVALID_ARG,
                         TAG, "invalid AT+CONN command length");
+    ESP_LOGI(TAG, "Connecting to %s (address type %u)", target->mac, target->address_type);
     ESP_RETURN_ON_ERROR(write_uart(command, (size_t)length), TAG, "start BLE connection");
     char line[MX_LINE_SIZE];
     const TickType_t start = xTaskGetTickCount();
@@ -171,11 +186,16 @@ static esp_err_t connect_target(const scan_peer_t *target)
             ESP_LOGI(TAG, "AT event: %s", line);
             return ESP_OK;
         }
-        if (strcmp(line, "+CONNECT TIMEOUT") == 0 || strcmp(line, "ERROR") == 0) {
+        if (strcmp(line, "+CONNECT TIMEOUT") == 0) {
+            ESP_LOGW(TAG, "AT event: %s", line);
+            return ESP_ERR_NOT_FOUND;
+        }
+        if (strcmp(line, "ERROR") == 0) {
             ESP_LOGW(TAG, "AT event: %s", line);
             return ESP_ERR_INVALID_RESPONSE;
         }
     }
+    ESP_LOGW(TAG, "No final AT connection reply within %d ms", MX_CONNECT_MS);
     return ESP_ERR_TIMEOUT;
 }
 
@@ -206,11 +226,23 @@ static esp_err_t verify_single_link(const scan_peer_t *target)
 static esp_err_t send_test_frame(void)
 {
     ESP_RETURN_ON_ERROR(check_profile(), TAG, "MX-02P setup check failed");
-    ESP_LOGI(TAG, "Scanning for %s", target_name);
+    ESP_LOGI(TAG, "Scanning for %s (%s)", target_name, target_mac);
     scan_peer_t target = {0};
-    ESP_RETURN_ON_ERROR(scan_target(&target), TAG, "scan did not find a unique MiniLight");
-    ESP_LOGI(TAG, "Found %s at %s (address type %u)", target_name, target.mac, target.address_type);
-    ESP_RETURN_ON_ERROR(connect_target(&target), TAG, "connect to MiniLight");
+    esp_err_t scan_result = scan_target(&target);
+    esp_err_t connect_result;
+    if (scan_result == ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "Target %s absent from scan; trying direct AT connection", target_mac);
+        memcpy(target.mac, target_mac, sizeof(target.mac));
+        connect_result = connect_target(&target);
+        if (connect_result == ESP_ERR_NOT_FOUND) {
+            target.address_type = 1;
+            connect_result = connect_target(&target);
+        }
+    } else {
+        ESP_RETURN_ON_ERROR(scan_result, TAG, "scan for MiniLight address %s", target_mac);
+        connect_result = connect_target(&target);
+    }
+    ESP_RETURN_ON_ERROR(connect_result, TAG, "connect to MiniLight");
     ESP_RETURN_ON_ERROR(verify_single_link(&target), TAG, "check active BLE connection");
 
     static const uint8_t frame[] = {0xee, 0x05, 0xff, 0xff, 0xff, 0xff};
