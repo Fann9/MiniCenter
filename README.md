@@ -80,7 +80,6 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 | `wifi status` | 查看 Wi-Fi 配置、连接状态和当前 IPv4 |
 | `mqtt ip` | 查看当前 Broker IPv4 |
 | `mqtt ip <IPv4>` | 保存新的 Broker IPv4 到 NVS，并重新连接 1883 端口 |
-| `ble` | 手动尝试连接 MiniLight |
 
 收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
 
@@ -115,6 +114,8 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 `main` 调用 [LCD 测试组件](components/lcd/lcd_color_test.c)。组件使用 ESP-IDF 的 i80 和 ST7789 驱动，按 8 行一块发送 RGB565。列偏移 35、行偏移 0、RGB 顺序和开启反色参考了同分辨率并口实例，实际颜色和四边覆盖需上板确认。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf) · [LILYGO 并口实例](https://github.com/Xinyuan-LilyGO/T-Display-S3/blob/main/examples/Arduino_GFXDemo/Arduino_GFXDemo.ino)
 
 ## MX-02P 蓝牙连接
+
+当前固件暂时停用 MX-02P 组件。以下是启用时的接线和行为。
 
 上电后，独立任务通过 UART1（115200 baud、8N1，ESP32 TX GPIO4、RX GPIO35）连接 MiniLight（`0C:3D:5E:C3:BE:CD`）。任务检查模块的服务 `FFF0` 和写特征 `FFF2`，按扫描回包的地址类型连接。扫描未返回目标时，按已知 MAC 直连，优先使用实测通过的地址类型 `0`。
 

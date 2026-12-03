@@ -16,7 +16,7 @@
 #include "freertos/task.h"
 #include "house_mqtt.h"
 #include "lcd_color_test.h"
-#include "mx02p.h"
+// #include "mx02p.h"
 #include "sdkconfig.h"
 #include "status_led.h"
 
@@ -141,11 +141,13 @@ static void uart_report_readings(const sensor_sample_t *sample)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+#if 0 // MX-02P is temporarily excluded from the build.
     static const char ble_command[] = "ble";
     if (length == sizeof(ble_command) - 1 && memcmp(line, ble_command, length) == 0) {
         uart_sendf("%s\r\n", mx02p_request_connection() ? "BLE connection requested" : "BLE task unavailable");
         return true;
     }
+#endif
 
     static const char wifi_command[] = "wifi status";
     if (length == sizeof(wifi_command) - 1 && memcmp(line, wifi_command, length) == 0) {
@@ -329,10 +331,12 @@ void app_main(void)
                                  UART_PIN_NO_CHANGE));
 
     ESP_ERROR_CHECK(status_led_init());
+#if 0 // MX-02P is temporarily excluded from the build.
     esp_err_t ble_status = mx02p_start();
     if (ble_status != ESP_OK) {
         uart_sendf("BLE startup failed (%s)\r\n", esp_err_to_name(ble_status));
     }
+#endif
     esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
     if (mqtt_status != ESP_OK) {
         uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
