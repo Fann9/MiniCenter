@@ -113,6 +113,12 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 `main` 调用 [LCD 测试组件](components/lcd/lcd_color_test.c)。组件使用 ESP-IDF 的 i80 和 ST7789 驱动，按 8 行一块发送 RGB565。列偏移 35、行偏移 0、RGB 顺序和开启反色参考了同分辨率并口实例，实际颜色和四边覆盖需上板确认。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf) · [LILYGO 并口实例](https://github.com/Xinyuan-LilyGO/T-Display-S3/blob/main/examples/Arduino_GFXDemo/Arduino_GFXDemo.ino)
 
+## MX-02P 蓝牙连接
+
+上电后，独立任务通过 UART1（115200 baud、8N1，ESP32 TX GPIO4、RX GPIO35）连接 MiniLight（`0C:3D:5E:C3:BE:CD`）。任务检查模块的服务 `FFF0` 和写特征 `FFF2`，按扫描回包的地址类型连接。扫描未返回目标时，按已知 MAC 直连，优先使用实测通过的地址类型 `0`。
+
+串口出现 `MiniLight connected` 表示已确认连接。当前固件只建立蓝牙连接，MQTT 中的卧室灯指令继续控制板载 GPIO32 LED。
+
 ## Example folder contents
 
 [hello_world_main.c](main/hello_world_main.c) starts a sensor task that owns
@@ -131,6 +137,7 @@ Below is short explanation of remaining files in the project folder.
 ├── components
 │   ├── aht20                  AHT20 I²C driver
 │   ├── bh1750                 BH1750 I²C driver
+│   ├── ble                    MX-02P connection to MiniLight
 │   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
 │   ├── lcd                    ST7789 color test
 │   └── status_led             GPIO32 LED driver

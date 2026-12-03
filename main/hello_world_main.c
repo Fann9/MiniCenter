@@ -12,10 +12,12 @@
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
 #include "esp_err.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
 #include "lcd_color_test.h"
+#include "mx02p.h"
 #include "sdkconfig.h"
 #include "status_led.h"
 
@@ -303,6 +305,15 @@ static void lcd_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static void ble_task(void *arg)
+{
+    esp_err_t status = mx02p_connect_minilight();
+    if (status != ESP_OK) {
+        ESP_LOGW("minicenter", "MiniLight connection failed (%s)", esp_err_to_name(status));
+    }
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     const uart_config_t uart_config = {
@@ -333,4 +344,8 @@ void app_main(void)
 
     BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+
+    if (xTaskCreate(ble_task, "ble", 4096, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGW("minicenter", "Could not start MiniLight connection task");
+    }
 }
