@@ -12,7 +12,6 @@
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
 #include "esp_err.h"
-#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
@@ -142,6 +141,12 @@ static void uart_report_readings(const sensor_sample_t *sample)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    static const char ble_command[] = "ble";
+    if (length == sizeof(ble_command) - 1 && memcmp(line, ble_command, length) == 0) {
+        uart_sendf("%s\r\n", mx02p_request_connection() ? "BLE connection requested" : "BLE task unavailable");
+        return true;
+    }
+
     static const char wifi_command[] = "wifi status";
     if (length == sizeof(wifi_command) - 1 && memcmp(line, wifi_command, length) == 0) {
         char status[96];
@@ -305,15 +310,6 @@ static void lcd_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static void ble_task(void *arg)
-{
-    esp_err_t status = mx02p_connect_minilight();
-    if (status != ESP_OK) {
-        ESP_LOGW("minicenter", "MiniLight connection failed (%s)", esp_err_to_name(status));
-    }
-    vTaskDelete(NULL);
-}
-
 void app_main(void)
 {
     const uart_config_t uart_config = {
@@ -333,6 +329,10 @@ void app_main(void)
                                  UART_PIN_NO_CHANGE));
 
     ESP_ERROR_CHECK(status_led_init());
+    esp_err_t ble_status = mx02p_start();
+    if (ble_status != ESP_OK) {
+        uart_sendf("BLE startup failed (%s)\r\n", esp_err_to_name(ble_status));
+    }
     esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
     if (mqtt_status != ESP_OK) {
         uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
@@ -344,8 +344,4 @@ void app_main(void)
 
     BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-
-    if (xTaskCreate(ble_task, "ble", 4096, NULL, 5, NULL) != pdPASS) {
-        ESP_LOGW("minicenter", "Could not start MiniLight connection task");
-    }
 }

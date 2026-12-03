@@ -3,6 +3,7 @@
 #include "mx02p.h"
 
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -24,10 +25,15 @@
 #define MX_SCAN_MS 8000
 #define MX_SCAN_LOG_ROWS 6
 #define MX_CONNECT_MS 12000
+#define MX_LINK_POLL_MS 100
+#define MX_LAMP_CHANGED (1U << 0)
+#define MX_CONNECT_REQUESTED (1U << 1)
 
 static const char *const TAG = "mx02p";
 static const char target_name[] = "xixi_kanbudaow";
 static const char target_mac[] = "0C3D5EC3BECD";
+static TaskHandle_t worker;
+static atomic_bool lamp_on;
 
 typedef struct {
     char mac[MX_MAC_LENGTH + 1];
@@ -199,7 +205,7 @@ static esp_err_t connect_target(const scan_peer_t *target)
     return ESP_ERR_TIMEOUT;
 }
 
-static esp_err_t verify_single_link(const scan_peer_t *target)
+static esp_err_t verify_single_link(void)
 {
     static const char command[] = "AT+DEV?\r\n";
     ESP_RETURN_ON_ERROR(write_uart(command, sizeof(command) - 1), TAG, "query active BLE links");
@@ -209,13 +215,13 @@ static esp_err_t verify_single_link(const scan_peer_t *target)
     while (read_line(line, start, pdMS_TO_TICKS(MX_REPLY_MS))) {
         if (has_prefix(line, "+DEV:")) {
             char mac[MX_MAC_LENGTH + 1];
-            ESP_RETURN_ON_FALSE(parse_link(line, "+DEV:", mac) && strcasecmp(mac, target->mac) == 0,
-                                ESP_ERR_INVALID_STATE, TAG, "could not confirm MiniLight is the only link");
+            ESP_RETURN_ON_FALSE(parse_link(line, "+DEV:", mac) && strcasecmp(mac, target_mac) == 0,
+                                ESP_ERR_INVALID_STATE, TAG, "unexpected active link reply: %s", line);
             found = true;
         } else if (has_prefix(line, "+CONNECTED:")) {
             char mac[MX_MAC_LENGTH + 1];
-            ESP_RETURN_ON_FALSE(parse_link(line, "+CONNECTED:", mac) && strcasecmp(mac, target->mac) == 0,
-                                ESP_ERR_INVALID_STATE, TAG, "another device connected during the test");
+            ESP_RETURN_ON_FALSE(parse_link(line, "+CONNECTED:", mac) && strcasecmp(mac, target_mac) == 0,
+                                ESP_ERR_INVALID_STATE, TAG, "another device connected");
         } else if (strcmp(line, "ERROR") == 0 || has_prefix(line, "+DISCONN:")) {
             return ESP_ERR_INVALID_STATE;
         }
@@ -229,26 +235,78 @@ static esp_err_t connect_minilight(void)
     ESP_LOGI(TAG, "Scanning for %s (%s)", target_name, target_mac);
     scan_peer_t target = {0};
     esp_err_t scan_result = scan_target(&target);
-    esp_err_t connect_result;
     if (scan_result == ESP_ERR_NOT_FOUND) {
         ESP_LOGW(TAG, "Target %s absent from scan; trying direct AT connection", target_mac);
         memcpy(target.mac, target_mac, sizeof(target.mac));
-        connect_result = connect_target(&target);
-        if (connect_result == ESP_ERR_NOT_FOUND) {
-            target.address_type = 1;
-            connect_result = connect_target(&target);
-        }
     } else {
         ESP_RETURN_ON_ERROR(scan_result, TAG, "scan for MiniLight address %s", target_mac);
-        connect_result = connect_target(&target);
     }
-    ESP_RETURN_ON_ERROR(connect_result, TAG, "connect to MiniLight");
-    ESP_RETURN_ON_ERROR(verify_single_link(&target), TAG, "check active BLE connection");
+    ESP_RETURN_ON_ERROR(connect_target(&target), TAG, "connect to MiniLight");
+    ESP_RETURN_ON_ERROR(verify_single_link(), TAG, "check active BLE connection");
     ESP_LOGI(TAG, "MiniLight connected at %s", target.mac);
     return ESP_OK;
 }
 
-esp_err_t mx02p_connect_minilight(void)
+static esp_err_t check_link_events(char line[MX_LINE_SIZE], size_t *length)
+{
+    uint8_t received[64];
+    int count;
+    while ((count = uart_read_bytes(MX_UART, received, sizeof(received), 0)) > 0) {
+        for (int i = 0; i < count; ++i) {
+            const uint8_t ch = received[i];
+            // Transparent UART data may precede a module event without a newline.
+            if (ch == '+') {
+                *length = 0;
+            } else if (*length == 0 || ch == '\r') {
+                continue;
+            } else if (ch == '\n') {
+                line[*length] = '\0';
+                *length = 0;
+                char mac[MX_MAC_LENGTH + 1];
+                if (has_prefix(line, "+DISCONN:") ||
+                    (parse_link(line, "+CONNECTED:", mac) && strcasecmp(mac, target_mac) != 0)) {
+                    ESP_LOGW(TAG, "AT event: %s", line);
+                    return ESP_ERR_INVALID_STATE;
+                }
+                continue;
+            } else if (*length == MX_LINE_SIZE - 1) {
+                *length = 0;
+                continue;
+            }
+            line[(*length)++] = (char)ch;
+        }
+    }
+    return count == 0 ? ESP_OK : ESP_FAIL;
+}
+
+static esp_err_t sync_lamp(void)
+{
+    static const uint8_t on_frame[] = {0xee, 0x60, 0xf5, 0xc3, 0x86, 0xff};
+    static const uint8_t off_frame[] = {0xee, 0x60, 0x00, 0x00, 0x00, 0xff};
+    char line[MX_LINE_SIZE];
+    size_t length = 0;
+    bool synced = false;
+    bool last_on = false;
+    while (true) {
+        ESP_RETURN_ON_ERROR(check_link_events(line, &length), TAG, "MiniLight link unavailable");
+        const bool on = atomic_load(&lamp_on);
+        if (!synced || on != last_on) {
+            ESP_RETURN_ON_ERROR(write_uart(on ? on_frame : off_frame, sizeof(on_frame)),
+                                TAG, "send MiniLight lamp frame");
+            ESP_LOGI(TAG, "MiniLight %s frame sent", on ? "on" : "off");
+            synced = true;
+            last_on = on;
+        }
+
+        uint32_t requests;
+        if (xTaskNotifyWait(0, UINT32_MAX, &requests, pdMS_TO_TICKS(MX_LINK_POLL_MS)) == pdTRUE &&
+            (requests & MX_CONNECT_REQUESTED)) {
+            ESP_LOGI(TAG, "MiniLight already connected");
+        }
+    }
+}
+
+static esp_err_t run_session(void)
 {
     const uart_config_t config = {
         .baud_rate = MX_BAUD,
@@ -267,7 +325,41 @@ esp_err_t mx02p_connect_minilight(void)
         if (ret == ESP_OK) {
             ret = connect_minilight();
         }
+        if (ret == ESP_OK) {
+            ret = sync_lamp();
+        }
         uart_driver_delete(MX_UART);
     }
     return ret;
+}
+
+static void mx02p_task(void *arg)
+{
+    while (true) {
+        esp_err_t err = run_session();
+        ESP_LOGW(TAG, "MiniLight disabled (%s); send ble to retry", esp_err_to_name(err));
+
+        uint32_t requests;
+        do {
+            xTaskNotifyWait(0, UINT32_MAX, &requests, portMAX_DELAY);
+        } while (!(requests & MX_CONNECT_REQUESTED));
+    }
+}
+
+esp_err_t mx02p_start(void)
+{
+    return xTaskCreate(mx02p_task, "ble", 4096, NULL, 5, &worker) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+void mx02p_set_lamp(bool on)
+{
+    atomic_store(&lamp_on, on);
+    if (worker) {
+        xTaskNotify(worker, MX_LAMP_CHANGED, eSetBits);
+    }
+}
+
+bool mx02p_request_connection(void)
+{
+    return worker && xTaskNotify(worker, MX_CONNECT_REQUESTED, eSetBits) == pdPASS;
 }

@@ -22,6 +22,7 @@
 #include "mqtt_client.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "mx02p.h"
 #include "status_led.h"
 
 #if __has_include("mqtt_local_config.h")
@@ -191,6 +192,7 @@ static void apply_light_state(void)
     esp_err_t err = status_led_set(on);
     if (err == ESP_OK) {
         light_on = on;
+        mx02p_set_lamp(on);
         ESP_LOGI(TAG, "Bedroom LED %s", on ? "on" : "off");
     } else {
         ESP_LOGW(TAG, "Set bedroom LED: %s", esp_err_to_name(err));

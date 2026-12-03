@@ -80,6 +80,7 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 | `wifi status` | 查看 Wi-Fi 配置、连接状态和当前 IPv4 |
 | `mqtt ip` | 查看当前 Broker IPv4 |
 | `mqtt ip <IPv4>` | 保存新的 Broker IPv4 到 NVS，并重新连接 1883 端口 |
+| `ble` | 手动尝试连接 MiniLight |
 
 收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
 
@@ -117,7 +118,9 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 上电后，独立任务通过 UART1（115200 baud、8N1，ESP32 TX GPIO4、RX GPIO35）连接 MiniLight（`0C:3D:5E:C3:BE:CD`）。任务检查模块的服务 `FFF0` 和写特征 `FFF2`，按扫描回包的地址类型连接。扫描未返回目标时，按已知 MAC 直连，优先使用实测通过的地址类型 `0`。
 
-串口出现 `MiniLight connected` 表示已确认连接。当前固件只建立蓝牙连接，MQTT 中的卧室灯指令继续控制板载 GPIO32 LED。
+连接成功后，任务先同步 GPIO32 的当前灯态，随后在手动开关或低亮度模式改变灯态时发送对应的二进制帧。开灯为 `EE 60 F5 C3 86 FF`，关灯为 `EE 60 00 00 00 FF`。
+
+连接失败、收到断线通知或串口发送失败时，固件暂停蓝牙发送，GPIO32 继续响应卧室灯指令。要再次尝试连接，在 UART0 串口以 115200 baud 发送 `ble` 并按回车。连接恢复后会同步最新灯态。
 
 ## Example folder contents
 
