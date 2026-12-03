@@ -134,16 +134,12 @@ static void send_environment(esp_mqtt_client_handle_t mqtt, bool periodic)
         return;
     }
 
-    xSemaphoreTake(light_lock, portMAX_DELAY);
-    const bool auto_enabled = bed_auto_light;
-    xSemaphoreGive(light_lock);
-
     char response[256];
     int length = snprintf(response, sizeof(response),
                           "{\"temperature\":\"%s\",\"humidity\":\"%s\",\"illumination\":\"%s\","
                           "\"pressure\":\"\",\"noise\":\"00\",\"concentration\":\"\","
-                          "\"alarm\":\"false\",\"alarmType\":\"\",\"bedAutoLight\":\"%s\"}",
-                          temperature, humidity, illumination, auto_enabled ? "on" : "off");
+                          "\"alarm\":\"false\",\"alarmType\":\"\"}",
+                          temperature, humidity, illumination);
     if (length <= 0 || length >= sizeof(response)) {
         ESP_LOGW(TAG, "Could not format sensor response");
         return;
@@ -184,10 +180,10 @@ static bool json_string_is(const cJSON *json, const char *key, const char *value
 // Called under light_lock by the MQTT event handler and the sampling task.
 static void apply_light_state(void)
 {
-    if (bed_auto_light && !illuminance_valid) {
+    if (bed_auto_light && (!illuminance_valid || latest_illuminance_lx >= BED_AUTO_LIGHT_THRESHOLD_LX)) {
         return;
     }
-    const bool on = bed_auto_light ? latest_illuminance_lx < BED_AUTO_LIGHT_THRESHOLD_LX : manual_light_on;
+    const bool on = bed_auto_light || manual_light_on;
     if (on == light_on) {
         return;
     }
@@ -215,7 +211,7 @@ void house_mqtt_update_illuminance(double illuminance_lx, bool valid)
     xSemaphoreGive(light_lock);
 }
 
-static void apply_bedroom_switch(esp_mqtt_client_handle_t mqtt, const cJSON *json)
+static void apply_bedroom_switch(const cJSON *json)
 {
     const bool on = json_string_is(json, "switch", "on");
     if (!on && !json_string_is(json, "switch", "off")) {
@@ -234,10 +230,6 @@ static void apply_bedroom_switch(esp_mqtt_client_handle_t mqtt, const cJSON *jso
     }
     apply_light_state();
     xSemaphoreGive(light_lock);
-
-    if (auto_switch) {
-        send_environment(mqtt, false);
-    }
 }
 
 static void handle_request(esp_mqtt_client_handle_t mqtt, int length)
@@ -253,7 +245,7 @@ static void handle_request(esp_mqtt_client_handle_t mqtt, int length)
         if (json_string_is(json, "commandType", "data")) {
             send_environment(mqtt, false);
         } else if (json_string_is(json, "commandType", "mode")) {
-            apply_bedroom_switch(mqtt, json);
+            apply_bedroom_switch(json);
         }
     }
     cJSON_Delete(json);
