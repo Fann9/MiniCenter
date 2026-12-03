@@ -17,5 +17,6 @@ typedef struct {
 typedef bool (*house_mqtt_read_sample_t)(house_mqtt_sample_t *sample);
 
 esp_err_t house_mqtt_start(house_mqtt_read_sample_t read_sample);
+void house_mqtt_update_illuminance(double illuminance_lx, bool valid);
 esp_err_t house_mqtt_get_broker_ip(char ip[HOUSE_MQTT_IP_SIZE]);
 esp_err_t house_mqtt_set_broker_ip(const char *ip);

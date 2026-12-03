@@ -76,11 +76,15 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
 
-卧室开关也走 `sm01`。设备核对房屋编号 `01`、`commandType` 为 `"mode"`、`device` 为 `"卧室的灯"`，根据 `switch` 的 `"on"` 或 `"off"` 更新板载 GPIO32 LED。LED 上电默认熄灭，保持最后一次有效指令的状态。灯控在串口记录执行情况，`smr01` 用于环境数据回包。
+卧室开关也走 `sm01`。设备核对房屋编号 `01`、`commandType` 为 `"mode"`、`device` 为 `"卧室的灯"`，用 `switch` 的 `"on"` 或 `"off"` 设置板载 GPIO32 LED 的手动状态。上电默认熄灭。
 
 ```json
 {"houseNumber":"01","commandType":"mode","device":"卧室的灯","switch":"on","color":"","mode":""}
 ```
+
+自动开灯也走 `sm01`。用 `device: "低亮度自动开灯"` 和 `switch: "on"` 启用，`"off"` 停用。启用后 ESP32 每次读取 BH1750 都检查照度，低于 20 lx 点亮，达到或超过 20 lx 熄灭。读取失败时保持灯的状态，等到下一次有效读数再判断。停用自动模式后恢复最后一次手动开关状态。
+
+执行自动模式开关或收到 `data` 查询时，设备在 `smr01` 的环境 JSON 中带上 `"bedAutoLight":"on"` 或 `"bedAutoLight":"off"`。这个字段表示模式开关，自动模式上电默认关闭。传感器还没有完整读数时，温度、湿度和照度发空字符串。
 
 ## Example folder contents
 

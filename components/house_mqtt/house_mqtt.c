@@ -40,6 +40,7 @@
 #define DEFAULT_BROKER_IP "192.168.18.17"
 #define MQTT_QOS 2
 #define REQUEST_MAX_BYTES 256
+#define BED_AUTO_LIGHT_THRESHOLD_LX 20.0
 
 static const char *const TAG = "house_mqtt";
 static const char *const BROKER_IP_KEY = "broker_ip";
@@ -50,6 +51,13 @@ static char broker_ip[HOUSE_MQTT_IP_SIZE] = DEFAULT_BROKER_IP;
 // Only the Wi-Fi event handler and UART configuration command manage this client.
 static esp_mqtt_client_handle_t client;
 static bool station_has_ip;
+
+static SemaphoreHandle_t light_lock;
+static bool bed_auto_light;
+static bool manual_light_on;
+static bool light_on;
+static bool illuminance_valid;
+static double latest_illuminance_lx;
 
 // MQTT events for a client run in order on its task. Disconnect discards partial data.
 static char request[REQUEST_MAX_BYTES + 1];
@@ -87,18 +95,26 @@ static bool has_nested_values(const char *json, int length)
 static void send_environment(esp_mqtt_client_handle_t mqtt)
 {
     house_mqtt_sample_t sample;
-    if (!read_environment(&sample) || !isfinite(sample.temperature_c) ||
-        !isfinite(sample.humidity_pct) || !isfinite(sample.illuminance_lx)) {
-        ESP_LOGW(TAG, "No complete sensor sample for App request");
-        return;
+    char temperature[24] = "";
+    char humidity[24] = "";
+    char illumination[24] = "";
+    if (read_environment(&sample) && isfinite(sample.temperature_c) &&
+        isfinite(sample.humidity_pct) && isfinite(sample.illuminance_lx)) {
+        snprintf(temperature, sizeof(temperature), "%.2f", sample.temperature_c);
+        snprintf(humidity, sizeof(humidity), "%.2f", sample.humidity_pct);
+        snprintf(illumination, sizeof(illumination), "%.2f", sample.illuminance_lx);
     }
+
+    xSemaphoreTake(light_lock, portMAX_DELAY);
+    const bool auto_enabled = bed_auto_light;
+    xSemaphoreGive(light_lock);
 
     char response[256];
     int length = snprintf(response, sizeof(response),
-                          "{\"temperature\":\"%.2f\",\"humidity\":\"%.2f\",\"illumination\":\"%.2f\","
+                          "{\"temperature\":\"%s\",\"humidity\":\"%s\",\"illumination\":\"%s\","
                           "\"pressure\":\"\",\"noise\":\"00\",\"concentration\":\"\","
-                          "\"alarm\":\"false\",\"alarmType\":\"\"}",
-                          sample.temperature_c, sample.humidity_pct, sample.illuminance_lx);
+                          "\"alarm\":\"false\",\"alarmType\":\"\",\"bedAutoLight\":\"%s\"}",
+                          temperature, humidity, illumination, auto_enabled ? "on" : "off");
     if (length <= 0 || length >= sizeof(response)) {
         ESP_LOGW(TAG, "Could not format sensor response");
         return;
@@ -115,18 +131,62 @@ static bool json_string_is(const cJSON *json, const char *key, const char *value
     return cJSON_IsString(field) && strcmp(field->valuestring, value) == 0;
 }
 
-static void apply_bedroom_switch(const cJSON *json)
+// Called under light_lock by the MQTT event handler and the sampling task.
+static void apply_light_state(void)
 {
-    bool on = json_string_is(json, "switch", "on");
-    if (!on && !json_string_is(json, "switch", "off")) {
+    if (bed_auto_light && !illuminance_valid) {
+        return;
+    }
+    const bool on = bed_auto_light ? latest_illuminance_lx < BED_AUTO_LIGHT_THRESHOLD_LX : manual_light_on;
+    if (on == light_on) {
         return;
     }
 
     esp_err_t err = status_led_set(on);
     if (err == ESP_OK) {
+        light_on = on;
         ESP_LOGI(TAG, "Bedroom LED %s", on ? "on" : "off");
     } else {
         ESP_LOGW(TAG, "Set bedroom LED: %s", esp_err_to_name(err));
+    }
+}
+
+void house_mqtt_update_illuminance(double illuminance_lx, bool valid)
+{
+    if (!light_lock) {
+        return;
+    }
+    xSemaphoreTake(light_lock, portMAX_DELAY);
+    illuminance_valid = valid && isfinite(illuminance_lx);
+    latest_illuminance_lx = illuminance_lx;
+    if (bed_auto_light) {
+        apply_light_state();
+    }
+    xSemaphoreGive(light_lock);
+}
+
+static void apply_bedroom_switch(esp_mqtt_client_handle_t mqtt, const cJSON *json)
+{
+    const bool on = json_string_is(json, "switch", "on");
+    if (!on && !json_string_is(json, "switch", "off")) {
+        return;
+    }
+    const bool auto_switch = json_string_is(json, "device", "低亮度自动开灯");
+    if (!auto_switch && !json_string_is(json, "device", "卧室的灯")) {
+        return;
+    }
+
+    xSemaphoreTake(light_lock, portMAX_DELAY);
+    if (auto_switch) {
+        bed_auto_light = on;
+    } else {
+        manual_light_on = on;
+    }
+    apply_light_state();
+    xSemaphoreGive(light_lock);
+
+    if (auto_switch) {
+        send_environment(mqtt);
     }
 }
 
@@ -142,8 +202,8 @@ static void handle_request(esp_mqtt_client_handle_t mqtt, int length)
     if (cJSON_IsObject(json) && json_string_is(json, "houseNumber", HOUSE_NUMBER)) {
         if (json_string_is(json, "commandType", "data")) {
             send_environment(mqtt);
-        } else if (json_string_is(json, "commandType", "mode") && json_string_is(json, "device", "卧室的灯")) {
-            apply_bedroom_switch(json);
+        } else if (json_string_is(json, "commandType", "mode")) {
+            apply_bedroom_switch(mqtt, json);
         }
     }
     cJSON_Delete(json);
@@ -315,6 +375,10 @@ esp_err_t house_mqtt_set_broker_ip(const char *ip)
 
 esp_err_t house_mqtt_start(house_mqtt_read_sample_t read_sample)
 {
+    light_lock = xSemaphoreCreateMutex();
+    if (!light_lock) {
+        return ESP_ERR_NO_MEM;
+    }
     ESP_RETURN_ON_ERROR(nvs_flash_init(), TAG, "initialize NVS");
     ESP_RETURN_ON_ERROR(nvs_open("house_mqtt", NVS_READWRITE, &settings), TAG, "open MQTT settings");
     broker_lock = xSemaphoreCreateMutex();

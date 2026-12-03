@@ -265,6 +265,8 @@ static void sensor_task(void *arg)
             sample.bh1750_read_status = bh1750_read(bh1750, &sample.illuminance_lx);
         }
         publish_sample(&sample);
+        house_mqtt_update_illuminance(sample.illuminance_lx,
+                                      sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK);
 
         // Carry fractional ticks so three sampling periods add up to one second.
         TickType_t period = configTICK_RATE_HZ / SENSOR_SAMPLE_RATE_HZ;
