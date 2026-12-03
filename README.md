@@ -113,6 +113,12 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 `main` 调用 [LCD 测试组件](components/lcd/lcd_color_test.c)。组件使用 ESP-IDF 的 i80 和 ST7789 驱动，按 8 行一块发送 RGB565。列偏移 35、行偏移 0、RGB 顺序和开启反色参考了同分辨率并口实例，实际颜色和四边覆盖需上板确认。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf) · [LILYGO 并口实例](https://github.com/Xinyuan-LilyGO/T-Display-S3/blob/main/examples/Arduino_GFXDemo/Arduino_GFXDemo.ino)
 
+## 板载按键测试
+
+按键从 [MultiButton 1.1.1](https://github.com/0x1abin/MultiButton/tree/584881892f244a43a7c56ce005618b9d981ec10b) 移植。原理图中的 SW2 接 GPIO0，SW3 接 GPIO34。两路使用板上的 10 kΩ 上拉，按下为低电平。GPIO0 还用于自动下载和启动模式选择，正常启动时请先松开 SW2。
+
+板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。这些事件仅用于串口验证。
+
 ## MX-02P 蓝牙连接
 
 当前固件暂时停用 MX-02P 组件。以下是启用时的接线和行为。
@@ -142,6 +148,7 @@ Below is short explanation of remaining files in the project folder.
 │   ├── aht20                  AHT20 I²C driver
 │   ├── bh1750                 BH1750 I²C driver
 │   ├── ble                    MX-02P connection to MiniLight
+│   ├── board_buttons          MultiButton and board GPIO inputs
 │   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
 │   ├── lcd                    ST7789 color test
 │   └── status_led             GPIO32 LED driver

@@ -9,6 +9,7 @@
 
 #include "aht20.h"
 #include "bh1750.h"
+#include "board_buttons.h"
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
 #include "esp_err.h"
@@ -348,4 +349,9 @@ void app_main(void)
 
     BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+
+    esp_err_t button_status = board_buttons_start();
+    if (button_status != ESP_OK) {
+        uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
+    }
 }

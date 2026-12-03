@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: CC0-1.0 */
+
+#include "board_buttons.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "driver/gpio.h"
+#include "esp_check.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "multi_button.h"
+
+static const char *const TAG = "buttons";
+
+static const struct {
+    gpio_num_t gpio;
+    const char *name;
+} board_keys[] = {
+    {GPIO_NUM_0, "SW2"},
+    {GPIO_NUM_34, "SW3"},
+};
+
+#define BUTTON_COUNT (sizeof(board_keys) / sizeof(board_keys[0]))
+
+static Button buttons[BUTTON_COUNT];
+static esp_timer_handle_t poll_timer;
+
+static uint8_t read_button(uint8_t id)
+{
+    return (uint8_t)gpio_get_level(board_keys[id].gpio);
+}
+
+static void report_event(Button *button, void *user_data)
+{
+    static const char *const names[BTN_EVENT_COUNT] = {
+        [BTN_SINGLE_CLICK] = "single_click",
+        [BTN_DOUBLE_CLICK] = "double_click",
+        [BTN_LONG_PRESS_START] = "long_press",
+    };
+    const uint8_t id = button->button_id;
+    ESP_LOGI(TAG, "%s GPIO%d %s", board_keys[id].name, board_keys[id].gpio,
+             names[button_get_event(button)]);
+}
+
+static void button_task(void *arg)
+{
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    for (uint8_t id = 0; id < BUTTON_COUNT; ++id) {
+        Button *button = &buttons[id];
+        button_init(button, read_button, 0, id);
+        button_attach(button, BTN_SINGLE_CLICK, report_event, NULL);
+        button_attach(button, BTN_DOUBLE_CLICK, report_event, NULL);
+        button_attach(button, BTN_LONG_PRESS_START, report_event, NULL);
+        button_start(button);
+    }
+
+    while (true) {
+        button_ticks();
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+}
+
+static void notify_button_task(void *arg)
+{
+    xTaskNotifyGive((TaskHandle_t)arg);
+}
+
+esp_err_t board_buttons_start(void)
+{
+    ESP_RETURN_ON_FALSE(poll_timer == NULL, ESP_ERR_INVALID_STATE, TAG, "buttons already started");
+
+    // Both switches have external pull-ups. GPIO0 also serves the auto-download circuit.
+    const gpio_config_t config = {
+        .pin_bit_mask = (1ULL << GPIO_NUM_0) | (1ULL << GPIO_NUM_34),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_RETURN_ON_ERROR(gpio_config(&config), TAG, "configure button inputs");
+
+    TaskHandle_t task;
+    ESP_RETURN_ON_FALSE(xTaskCreate(button_task, "buttons", 3072, NULL, 5, &task) == pdPASS,
+                        ESP_ERR_NO_MEM, TAG, "create button task");
+
+    const esp_timer_create_args_t timer_config = {
+        .callback = notify_button_task,
+        .arg = task,
+        .name = "button_poll",
+        .skip_unhandled_events = true,
+    };
+    esp_err_t err = esp_timer_create(&timer_config, &poll_timer);
+    if (err == ESP_OK) {
+        err = esp_timer_start_periodic(poll_timer, TICKS_INTERVAL * 1000ULL);
+        if (err != ESP_OK) {
+            esp_timer_delete(poll_timer);
+            poll_timer = NULL;
+        }
+    }
+    if (err != ESP_OK) {
+        vTaskDelete(task);
+    }
+    return err;
+}
