@@ -13,6 +13,7 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lcd_color_test.h"
 #include "status_led.h"
 
 #define UART_PORT UART_NUM_0
@@ -209,6 +210,12 @@ static void sensor_task(void *arg)
     }
 }
 
+static void lcd_task(void *arg)
+{
+    lcd_run_color_test();
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     const uart_config_t uart_config = {
@@ -232,6 +239,9 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
     ESP_ERROR_CHECK(sensor_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+
+    BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 4096, NULL, 5, NULL);
+    ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
     bool led_on = false;
     TickType_t last_toggle = xTaskGetTickCount();

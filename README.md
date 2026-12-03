@@ -7,6 +7,7 @@ Reads temperature and humidity from the AHT20 and illuminance from the
 BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to send
 VOFA+ FireWater frames and echo input lines.
 The board's GPIO32 LED alternates between one second on and one second off.
+The LCD cycles through full-screen red, green, and blue.
 
 ## Build on another computer
 
@@ -53,6 +54,25 @@ the BH1750 and verify that `ch2` drops. To check UART echo, send a text line
 such as `ping` followed by a newline.
 
 
+## 全屏三色测试
+
+屏幕为金逸晨 T190X7-C30-01，170 × 320，30 针排线。代码按商品资料的 8 位 8080 接法和项目原理图 LCD 页配置。
+
+| LCD 信号 | FPC 脚 | 项目接法 |
+| --- | --- | --- |
+| IM2、IM1 | 3、4 | 接地，选 8 位 8080 |
+| RESX | 5 | ESP32 EN，固件使用软件复位 |
+| CSX | 6 | 接地 |
+| DCX、WRX | 7、8 | GPIO26、GPIO18 |
+| RDX | 9 | 10 kΩ 上拉到 3V3 |
+| DB0～DB7 | 11～18 | GPIO23、27、25、2、12、33、5、15 |
+
+1. 编译、烧录并打开 115200 baud 串口监视器。
+2. 上电后观察 LCD 是否依次全屏显示红、绿、蓝，每色约 1 秒，三秒一轮。确认四边都填满，颜色均匀。三色循环在独立任务中运行。每帧日志使用调试级别，便于串口连续输出 FireWater 数据。
+3. 仅背光亮时检查排线方向、IM1/IM2、RESX、RDX，并确认 WRX 有写脉冲。画面有边带或颜色不匹配时，先核对 DB0～DB7，再核对代码中的列偏移、RGB/BGR 和反色设置。
+
+`main` 调用 [LCD 测试组件](components/lcd/lcd_color_test.c)。组件使用 ESP-IDF 的 i80 和 ST7789 驱动，按 8 行一块发送 RGB565。列偏移 35、行偏移 0、RGB 顺序和开启反色参考了同分辨率并口实例，实际颜色和四边覆盖需上板确认。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf) · [LILYGO 并口实例](https://github.com/Xinyuan-LilyGO/T-Display-S3/blob/main/examples/Arduino_GFXDemo/Arduino_GFXDemo.ino)
+
 ## Example folder contents
 
 [hello_world_main.c](main/hello_world_main.c) starts a sensor task that owns
@@ -71,6 +91,7 @@ Below is short explanation of remaining files in the project folder.
 ├── components
 │   ├── aht20                  AHT20 I²C driver
 │   ├── bh1750                 BH1750 I²C driver
+│   ├── lcd                    ST7789 color test
 │   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output
 ├── main
