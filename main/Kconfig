@@ -1,0 +1,10 @@
+menu "MiniCenter"
+
+    config MINICENTER_UART_SENSOR_OUTPUT
+        bool "Print sensor values over UART (FireWater)"
+        default n
+        help
+            Send periodic sensor values to the serial monitor or VOFA+.
+            Sensor sampling and MQTT use the readings in either mode.
+
+endmenu

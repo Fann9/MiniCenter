@@ -4,10 +4,9 @@
 # MiniCenter Firmware
 
 Reads temperature and humidity from the AHT20 and illuminance from the
-BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to send
-VOFA+ FireWater frames and echo input lines.
-The board's GPIO32 LED alternates between one second on and one second off.
-The LCD cycles through full-screen red, green, and blue.
+BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to report
+Wi-Fi status and echo input lines. The LCD cycles through full-screen
+red, green, and blue.
 
 ## Build on another computer
 
@@ -39,6 +38,11 @@ Replace `PORT` with the board's serial port and run:
 idf.py -p PORT flash
 ```
 
+The serial monitor reports Wi-Fi connection attempts, AP association, IPv4
+assignment, and disconnect reasons. To resume FireWater output, enable
+**Component config → MiniCenter → Print sensor values over UART (FireWater)**
+in `idf.py menuconfig` and rebuild.
+
 In VOFA+, select the serial port, set it to 115200 baud, 8N1, and select the
 **FireWater** data engine. Bind `ch0` to temperature (°C), `ch1` to relative
 humidity (%RH), and `ch2` to illuminance (lx). Each complete sample produces
@@ -54,7 +58,43 @@ the BH1750 and verify that `ch2` drops. To check UART echo, send a text line
 such as `ping` followed by a newline.
 
 
+## MQTT 环境数据与卧室灯
+
+ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房屋编号 `01`。设备每秒将最新一组完整的温度、湿度和照度以 QoS 0 主动发布到 `smr01`，传感器采样频率为 3 Hz。断线期间暂停主动发布，重连后从最新读数继续。设备订阅 `sm01`，收到该房屋的 `data` 请求时也会立即回复。所有字段都是字符串，`noise` 固定为 `"00"`，`pressure` 和 `concentration` 留空。
+
+使用该板的电脑在 `components/house_mqtt/mqtt_local_config.h` 设置 Wi-Fi 和 Broker 凭据。这个文件由 Git 忽略。
+
+```c
+#define MINICENTER_WIFI_SSID "your-network"
+#define MINICENTER_WIFI_PASSWORD "your-password"
+#define MINICENTER_MQTT_USERNAME "your-broker-user"
+#define MINICENTER_MQTT_PASSWORD "your-broker-password"
+```
+
+首次上电默认连接 `192.168.43.48:1883`。如果 NVS 已保存 Broker IP，则沿用保存的地址。Wi-Fi 连接失败或断开后，每隔 5 秒重试。MQTT 客户端也会在连接失败或断开后自动重连。无认证的 Broker 可以把本机头文件里的 MQTT 账号和密码留空。
+
+在 **115200 baud、8N1** 的 UART0 串口里发送命令并按回车：
+
+| 命令 | 操作 |
+| --- | --- |
+| `wifi status` | 查看 Wi-Fi 配置、连接状态和当前 IPv4 |
+| `mqtt ip` | 查看当前 Broker IPv4 |
+| `mqtt ip <IPv4>` | 保存新的 Broker IPv4 到 NVS，并重新连接 1883 端口 |
+
+收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
+
+卧室开关也走 `sm01`。设备核对房屋编号 `01`、`commandType` 为 `"mode"`、`device` 为 `"卧室的灯"`，用 `switch` 的 `"on"` 或 `"off"` 设置板载 GPIO32 LED 的手动状态。上电默认熄灭。
+
+```json
+{"houseNumber":"01","commandType":"mode","device":"卧室的灯","switch":"on","color":"","mode":""}
+```
+
+自动开灯也走 `sm01`。用 `device: "低亮度自动开灯"` 和 `switch: "on"` 启用，`"off"` 停用。启用后 ESP32 每次读取 BH1750 都检查照度，低于 20 lx 点亮。达到或超过 20 lx 或读取失败时，保持当前灯态。停用自动模式后恢复最后一次手动开关状态。
+
+自动模式上电默认关闭。手动和自动开关指令只更新设备端状态。环境数据仍按原频率上报，收到 `data` 时立即回复。传感器还没有完整读数时，温度、湿度和照度发空字符串。
+
 ## 全屏三色测试
+
 
 屏幕为金逸晨 T190X7-C30-01，170 × 320，30 针排线。代码按商品资料的 8 位 8080 接法和项目原理图 LCD 页配置。
 
@@ -68,7 +108,7 @@ such as `ping` followed by a newline.
 | DB0～DB7 | 11～18 | GPIO23、27、25、2、12、33、5、15 |
 
 1. 编译、烧录并打开 115200 baud 串口监视器。
-2. 上电后观察 LCD 是否依次全屏显示红、绿、蓝，每色约 1 秒，三秒一轮。确认四边都填满，颜色均匀。三色循环在独立任务中运行。每帧日志使用调试级别，便于串口连续输出 FireWater 数据。
+2. 上电后观察 LCD 是否依次全屏显示红、绿、蓝，每色约 1 秒，三秒一轮。确认四边都填满，颜色均匀。三色循环在独立任务中运行。每帧日志使用调试级别。
 3. 仅背光亮时检查排线方向、IM1/IM2、RESX、RDX，并确认 WRX 有写脉冲。画面有边带或颜色不匹配时，先核对 DB0～DB7，再核对代码中的列偏移、RGB/BGR 和反色设置。
 
 `main` 调用 [LCD 测试组件](components/lcd/lcd_color_test.c)。组件使用 ESP-IDF 的 i80 和 ST7789 驱动，按 8 行一块发送 RGB565。列偏移 35、行偏移 0、RGB 顺序和开启反色参考了同分辨率并口实例，实际颜色和四边覆盖需上板确认。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf) · [LILYGO 并口实例](https://github.com/Xinyuan-LilyGO/T-Display-S3/blob/main/examples/Arduino_GFXDemo/Arduino_GFXDemo.ino)
@@ -91,6 +131,7 @@ Below is short explanation of remaining files in the project folder.
 ├── components
 │   ├── aht20                  AHT20 I²C driver
 │   ├── bh1750                 BH1750 I²C driver
+│   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
 │   ├── lcd                    ST7789 color test
 │   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output

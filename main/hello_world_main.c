@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "aht20.h"
 #include "bh1750.h"
@@ -13,7 +14,9 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "house_mqtt.h"
 #include "lcd_color_test.h"
+#include "sdkconfig.h"
 #include "status_led.h"
 
 #define UART_PORT UART_NUM_0
@@ -26,7 +29,6 @@
 #define SENSOR_I2C_SDA GPIO_NUM_21
 #define SENSOR_I2C_SCL GPIO_NUM_22
 #define SENSOR_SAMPLE_RATE_HZ 3
-#define STATUS_LED_TOGGLE_INTERVAL_MS 1000
 
 typedef struct {
     uint32_t sequence;
@@ -49,6 +51,35 @@ static void publish_sample(sensor_sample_t *sample)
     taskENTER_CRITICAL(&sample_lock);
     latest_sample = *sample;
     taskEXIT_CRITICAL(&sample_lock);
+}
+
+static sensor_sample_t copy_latest_sample(void)
+{
+    taskENTER_CRITICAL(&sample_lock);
+    const sensor_sample_t sample = latest_sample;
+    taskEXIT_CRITICAL(&sample_lock);
+    return sample;
+}
+
+static bool sample_is_complete(const sensor_sample_t *sample)
+{
+    return sample->sequence != 0 && sample->bus_status == ESP_OK &&
+           sample->aht20_init_status == ESP_OK && sample->aht20_read_status == ESP_OK &&
+           sample->bh1750_init_status == ESP_OK && sample->bh1750_read_status == ESP_OK;
+}
+
+static bool read_mqtt_sample(house_mqtt_sample_t *reading)
+{
+    const sensor_sample_t sample = copy_latest_sample();
+    if (!sample_is_complete(&sample)) {
+        return false;
+    }
+    *reading = (house_mqtt_sample_t){
+        .temperature_c = sample.aht20.temperature_c,
+        .humidity_pct = sample.aht20.relative_humidity_pct,
+        .illuminance_lx = sample.illuminance_lx,
+    };
+    return true;
 }
 
 static void __attribute__((format(printf, 1, 2))) uart_sendf(const char *format, ...)
@@ -91,10 +122,11 @@ static void uart_report_readings(const sensor_sample_t *sample)
         return;
     }
 
-    if (sample->aht20_init_status == ESP_OK && sample->aht20_read_status == ESP_OK &&
-        sample->bh1750_init_status == ESP_OK && sample->bh1750_read_status == ESP_OK) {
+    if (sample_is_complete(sample)) {
+#ifdef CONFIG_MINICENTER_UART_SENSOR_OUTPUT
         uart_sendf("sensors:%.2f,%.2f,%.2f\r\n", sample->aht20.temperature_c,
                    sample->aht20.relative_humidity_pct, sample->illuminance_lx);
+#endif
         return;
     }
 
@@ -104,6 +136,57 @@ static void uart_report_readings(const sensor_sample_t *sample)
     if (sample->bh1750_init_status == ESP_OK && sample->bh1750_read_status != ESP_OK) {
         uart_sendf("BH1750 read failed (%s)\r\n", esp_err_to_name(sample->bh1750_read_status));
     }
+}
+
+static bool handle_serial_command(const uint8_t *line, size_t length)
+{
+    static const char wifi_command[] = "wifi status";
+    if (length == sizeof(wifi_command) - 1 && memcmp(line, wifi_command, length) == 0) {
+        char status[96];
+        esp_err_t err = house_mqtt_get_wifi_status(status, sizeof(status));
+        if (err == ESP_OK) {
+            uart_sendf("%s\r\n", status);
+        } else {
+            uart_sendf("Wi-Fi status unavailable (%s)\r\n", esp_err_to_name(err));
+        }
+        return true;
+    }
+
+    static const char command[] = "mqtt ip";
+    const size_t command_length = sizeof(command) - 1;
+    if (length < command_length || memcmp(line, command, command_length) != 0 ||
+        (length > command_length && line[command_length] != ' ')) {
+        return false;
+    }
+
+    char ip[HOUSE_MQTT_IP_SIZE];
+    if (length == command_length) {
+        esp_err_t err = house_mqtt_get_broker_ip(ip);
+        if (err == ESP_OK) {
+            uart_sendf("MQTT broker IP: %s\r\n", ip);
+        } else {
+            uart_sendf("MQTT broker IP unavailable (%s)\r\n", esp_err_to_name(err));
+        }
+        return true;
+    }
+
+    const uint8_t *value = line + command_length + 1;
+    const size_t value_length = length - command_length - 1;
+    if (value_length == 0 || value_length >= sizeof(ip) || memchr(value, '\0', value_length)) {
+        uart_sendf("Usage: mqtt ip <IPv4>\r\n");
+        return true;
+    }
+    memcpy(ip, value, value_length);
+    ip[value_length] = '\0';
+    esp_err_t err = house_mqtt_set_broker_ip(ip);
+    if (err == ESP_OK) {
+        uart_sendf("MQTT broker IP saved: %s\r\n", ip);
+    } else if (err == ESP_ERR_INVALID_ARG) {
+        uart_sendf("Usage: mqtt ip <IPv4>\r\n");
+    } else {
+        uart_sendf("MQTT broker IP save failed (%s)\r\n", esp_err_to_name(err));
+    }
+    return true;
 }
 
 static void uart_task(void *arg)
@@ -116,9 +199,7 @@ static void uart_task(void *arg)
     bool report_setup = true;
 
     while (true) {
-        taskENTER_CRITICAL(&sample_lock);
-        const sensor_sample_t sample = latest_sample;
-        taskEXIT_CRITICAL(&sample_lock);
+        const sensor_sample_t sample = copy_latest_sample();
         if (sample.sequence != last_sequence) {
             if (report_setup) {
                 uart_report_setup(&sample);
@@ -140,6 +221,10 @@ static void uart_task(void *arg)
             previous_was_cr = (ch == '\r');
 
             if (ch == '\r' || ch == '\n') {
+                if (handle_serial_command(line, line_length)) {
+                    line_length = 0;
+                    continue;
+                }
                 if (line_length > 0) {
                     int written = uart_write_bytes(UART_PORT, line, line_length);
                     configASSERT(written == (int)line_length);
@@ -196,6 +281,8 @@ static void sensor_task(void *arg)
             sample.bh1750_read_status = bh1750_read(bh1750, &sample.illuminance_lx);
         }
         publish_sample(&sample);
+        house_mqtt_update_illuminance(sample.illuminance_lx,
+                                      sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK);
 
         // Carry fractional ticks so three sampling periods add up to one second.
         TickType_t period = configTICK_RATE_HZ / SENSOR_SAMPLE_RATE_HZ;
@@ -233,8 +320,12 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE,
                                  UART_PIN_NO_CHANGE));
-    ESP_ERROR_CHECK(status_led_init());
 
+    ESP_ERROR_CHECK(status_led_init());
+    esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
+    if (mqtt_status != ESP_OK) {
+        uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
+    }
     BaseType_t uart_task_result = xTaskCreate(uart_task, "serial", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
@@ -242,12 +333,4 @@ void app_main(void)
 
     BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-
-    bool led_on = false;
-    TickType_t last_toggle = xTaskGetTickCount();
-    while (true) {
-        xTaskDelayUntil(&last_toggle, pdMS_TO_TICKS(STATUS_LED_TOGGLE_INTERVAL_MS));
-        led_on = !led_on;
-        ESP_ERROR_CHECK(status_led_set(led_on));
-    }
 }
