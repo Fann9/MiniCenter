@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
+#include "sdkconfig.h"
 #include "status_led.h"
 
 #define UART_PORT UART_NUM_0
@@ -121,8 +122,10 @@ static void uart_report_readings(const sensor_sample_t *sample)
     }
 
     if (sample_is_complete(sample)) {
+#ifdef CONFIG_MINICENTER_UART_SENSOR_OUTPUT
         uart_sendf("sensors:%.2f,%.2f,%.2f\r\n", sample->aht20.temperature_c,
                    sample->aht20.relative_humidity_pct, sample->illuminance_lx);
+#endif
         return;
     }
 
@@ -134,8 +137,20 @@ static void uart_report_readings(const sensor_sample_t *sample)
     }
 }
 
-static bool handle_broker_command(const uint8_t *line, size_t length)
+static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    static const char wifi_command[] = "wifi status";
+    if (length == sizeof(wifi_command) - 1 && memcmp(line, wifi_command, length) == 0) {
+        char status[96];
+        esp_err_t err = house_mqtt_get_wifi_status(status, sizeof(status));
+        if (err == ESP_OK) {
+            uart_sendf("%s\r\n", status);
+        } else {
+            uart_sendf("Wi-Fi status unavailable (%s)\r\n", esp_err_to_name(err));
+        }
+        return true;
+    }
+
     static const char command[] = "mqtt ip";
     const size_t command_length = sizeof(command) - 1;
     if (length < command_length || memcmp(line, command, command_length) != 0 ||
@@ -205,7 +220,7 @@ static void uart_task(void *arg)
             previous_was_cr = (ch == '\r');
 
             if (ch == '\r' || ch == '\n') {
-                if (handle_broker_command(line, line_length)) {
+                if (handle_serial_command(line, line_length)) {
                     line_length = 0;
                     continue;
                 }

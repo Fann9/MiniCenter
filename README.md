@@ -4,8 +4,8 @@
 # MiniCenter Firmware
 
 Reads temperature and humidity from the AHT20 and illuminance from the
-BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to send
-VOFA+ FireWater frames and echo input lines.
+BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to report
+Wi-Fi status and echo input lines.
 
 ## Build on another computer
 
@@ -37,6 +37,11 @@ Replace `PORT` with the board's serial port and run:
 idf.py -p PORT flash
 ```
 
+The serial monitor reports Wi-Fi connection attempts, AP association, IPv4
+assignment, and disconnect reasons. To resume FireWater output, enable
+**Component config → MiniCenter → Print sensor values over UART (FireWater)**
+in `idf.py menuconfig` and rebuild.
+
 In VOFA+, select the serial port, set it to 115200 baud, 8N1, and select the
 **FireWater** data engine. Bind `ch0` to temperature (°C), `ch1` to relative
 humidity (%RH), and `ch2` to illuminance (lx). Each complete sample produces
@@ -54,7 +59,7 @@ such as `ping` followed by a newline.
 
 ## MQTT 环境数据与卧室灯
 
-ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房屋编号 `01`。设备订阅 `sm01`，收到该房屋的 `data` 请求后，向 `smr01` 发布最新一组完整的温度、湿度和照度。所有字段都是字符串，`noise` 固定为 `"00"`，`pressure` 和 `concentration` 留空。
+ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房屋编号 `01`。设备每秒将最新一组完整的温度、湿度和照度以 QoS 0 主动发布到 `smr01`，传感器采样频率为 3 Hz。断线期间暂停主动发布，重连后从最新读数继续。设备订阅 `sm01`，收到该房屋的 `data` 请求时也会立即回复。所有字段都是字符串，`noise` 固定为 `"00"`，`pressure` 和 `concentration` 留空。
 
 使用该板的电脑在 `components/house_mqtt/mqtt_local_config.h` 设置 Wi-Fi 和 Broker 凭据。这个文件由 Git 忽略。
 
@@ -65,12 +70,13 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 #define MINICENTER_MQTT_PASSWORD "your-broker-password"
 ```
 
-首次上电默认连接 App 源码中的 `192.168.18.17:1883`。串口命令只修改 Broker IP，沿用本机头文件配置的账号和密码。无认证的 Broker 可以把这两项留空。
+首次上电默认连接 `192.168.43.48:1883`。如果 NVS 已保存 Broker IP，则沿用保存的地址。Wi-Fi 连接失败或断开后，每隔 5 秒重试。MQTT 客户端也会在连接失败或断开后自动重连。无认证的 Broker 可以把本机头文件里的 MQTT 账号和密码留空。
 
 在 **115200 baud、8N1** 的 UART0 串口里发送命令并按回车：
 
 | 命令 | 操作 |
 | --- | --- |
+| `wifi status` | 查看 Wi-Fi 配置、连接状态和当前 IPv4 |
 | `mqtt ip` | 查看当前 Broker IPv4 |
 | `mqtt ip <IPv4>` | 保存新的 Broker IPv4 到 NVS，并重新连接 1883 端口 |
 
