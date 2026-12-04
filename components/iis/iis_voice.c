@@ -18,7 +18,7 @@
 #define VOICE_RATE_HZ 16000
 #define PCM_BLOCK_MS 10
 #define PCM_BLOCK_FRAMES (VOICE_RATE_HZ * PCM_BLOCK_MS / 1000)
-#define AUDIO_VOLUME_MAX 100
+#define AUDIO_VOLUME_STEP 5
 #define PHRASE_GAP_MS 200
 #define I2S_WRITE_TIMEOUT_MS 100
 
@@ -67,7 +67,7 @@ static esp_err_t play_clip(i2s_chan_handle_t tx, const char *name)
     while ((count = fread(mono, sizeof(mono[0]), PCM_BLOCK_FRAMES, file)) != 0) {
         const int volume = atomic_load_explicit(&volume_percent, memory_order_relaxed);
         for (size_t i = 0; i < count; ++i) {
-            const int16_t sample = (int32_t)mono[i] * volume / AUDIO_VOLUME_MAX;
+            const int16_t sample = (int32_t)mono[i] * volume / IIS_AUDIO_VOLUME_MAX;
             frames[i] = (pcm_frame_t){.left = sample, .right = sample};
         }
         ESP_GOTO_ON_ERROR(write_frames(tx, frames, count), done, TAG, "play %s", path);
@@ -276,9 +276,29 @@ esp_err_t iis_music_request(void)
 
 esp_err_t iis_audio_set_volume(int percent)
 {
-    if (percent < 0 || percent > AUDIO_VOLUME_MAX) {
+    if (percent < 0 || percent > IIS_AUDIO_VOLUME_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
     atomic_store_explicit(&volume_percent, percent, memory_order_relaxed);
     return ESP_OK;
+}
+
+int iis_audio_get_volume(void)
+{
+    return atomic_load_explicit(&volume_percent, memory_order_relaxed);
+}
+
+void iis_audio_step_volume(bool increase)
+{
+    int previous = iis_audio_get_volume();
+    int next;
+    do {
+        next = previous + (increase ? AUDIO_VOLUME_STEP : -AUDIO_VOLUME_STEP);
+        if (next < 0) {
+            next = 0;
+        } else if (next > IIS_AUDIO_VOLUME_MAX) {
+            next = IIS_AUDIO_VOLUME_MAX;
+        }
+    } while (!atomic_compare_exchange_weak_explicit(&volume_percent, &previous, next,
+                                                    memory_order_relaxed, memory_order_relaxed));
 }

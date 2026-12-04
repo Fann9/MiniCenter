@@ -2,6 +2,8 @@
 
 #include "lcd_environment.h"
 #include "lcd_animation_page.h"
+#include "lcd_playback_page.h"
+#include "lcd_volume_page.h"
 #include "lcd_weather_page.h"
 
 #include <math.h>
@@ -24,6 +26,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "iis_voice.h"
 #include "lvgl.h"
 
 #define LCD_WIDTH 320
@@ -62,11 +65,14 @@ enum {
     WEATHER_PAGE,
     ANIMATION_PAGE,
     FIRST_TREND_PAGE,
-    PAGE_COUNT = FIRST_TREND_PAGE + TREND_COUNT,
+    VOLUME_PAGE = FIRST_TREND_PAGE + TREND_COUNT,
+    PLAYBACK_PAGE,
+    PAGE_COUNT,
 };
 
 static const char *const TAG = "lcd_environment";
 static atomic_int requested_page = SPLASH_PAGE;
+static atomic_int requested_audio_option = LCD_AUDIO_OPTION_MUSIC;
 extern const uint8_t startup_logo_start[] asm("_binary_startup_logo_rgb565_start");
 extern const uint8_t startup_logo_end[] asm("_binary_startup_logo_rgb565_end");
 extern const uint8_t dashboard_start[] asm("_binary_dashboard_rgb565_start");
@@ -138,34 +144,59 @@ typedef struct {
     uint32_t last_sequence;
 } history_t;
 
-void lcd_request_navigation(lcd_navigation_action_t action)
+lcd_audio_request_t lcd_request_navigation(lcd_navigation_action_t action)
 {
     const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
     if (page == SPLASH_PAGE) {
         atomic_store_explicit(&requested_page, WEATHER_PAGE, memory_order_relaxed);
-        return;
+        return LCD_AUDIO_NONE;
     }
     int target = page;
+    const bool in_audio_pages = page == VOLUME_PAGE || page == PLAYBACK_PAGE;
     switch (action) {
     case LCD_NAV_PREVIOUS:
     case LCD_NAV_NEXT: {
+        if (in_audio_pages) {
+            target = page == VOLUME_PAGE ? PLAYBACK_PAGE : VOLUME_PAGE;
+            break;
+        }
+        const int step = action == LCD_NAV_NEXT ? 1 : -1;
         const bool in_trends = page >= FIRST_TREND_PAGE;
         const int first = in_trends ? FIRST_TREND_PAGE : DASHBOARD_PAGE;
         const int count = in_trends ? TREND_COUNT : FIRST_TREND_PAGE - DASHBOARD_PAGE;
-        const int step = action == LCD_NAV_NEXT ? 1 : -1;
         target = first + (page - first + count + step) % count;
         break;
     }
     case LCD_NAV_CONFIRM:
         if (page == DASHBOARD_PAGE) {
             target = FIRST_TREND_PAGE;
+        } else if (page == ANIMATION_PAGE) {
+            target = VOLUME_PAGE;
+        } else if (page == PLAYBACK_PAGE) {
+            const int option = atomic_load_explicit(&requested_audio_option, memory_order_relaxed);
+            return option % LCD_AUDIO_OPTION_COUNT == LCD_AUDIO_OPTION_MUSIC
+                   ? LCD_AUDIO_MUSIC : LCD_AUDIO_ANNOUNCEMENT;
         }
         break;
     case LCD_NAV_BACK:
-        target = DASHBOARD_PAGE;
+        target = in_audio_pages ? ANIMATION_PAGE : DASHBOARD_PAGE;
         break;
     }
     atomic_store_explicit(&requested_page, target, memory_order_relaxed);
+    return LCD_AUDIO_NONE;
+}
+
+void lcd_request_hold(bool forward, bool repeat)
+{
+    const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
+    if (page == VOLUME_PAGE) {
+        iis_audio_step_volume(forward);
+    } else if (page == PLAYBACK_PAGE && !repeat) {
+        const int option = atomic_load_explicit(&requested_audio_option, memory_order_relaxed);
+        const int step = forward ? 1 : -1;
+        const int next_option = (option + step + LCD_AUDIO_ROLLER_ROWS) % LCD_AUDIO_ROLLER_ROWS;
+        atomic_store_explicit(&requested_audio_option, next_option, memory_order_relaxed);
+    }
 }
 
 static uint32_t lcd_ticks_ms(void)
@@ -411,13 +442,18 @@ static int show_requested_page(lv_obj_t *const pages[], int current_page)
         return current_page;
     }
     lv_screen_load(pages[page]);
-    static const char *const main_pages[] = {
+    static const char *const page_names[PAGE_COUNT] = {
         [SPLASH_PAGE] = "开屏",
         [DASHBOARD_PAGE] = "奶蛙",
         [WEATHER_PAGE] = "天气预报",
         [ANIMATION_PAGE] = "GIF",
+        [VOLUME_PAGE] = "音量",
+        [PLAYBACK_PAGE] = "播放选择",
     };
-    const char *name = page < FIRST_TREND_PAGE ? main_pages[page] : trend_styles[page - FIRST_TREND_PAGE].title;
+    const char *name = page_names[page];
+    if (page >= FIRST_TREND_PAGE && page < VOLUME_PAGE) {
+        name = trend_styles[page - FIRST_TREND_PAGE].title;
+    }
     ESP_LOGI(TAG, "LCD page: %s", name);
     return page;
 }
@@ -510,6 +546,13 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     ESP_GOTO_ON_FALSE(pages[WEATHER_PAGE], ESP_ERR_NO_MEM, done, TAG, "create weather page");
     pages[ANIMATION_PAGE] = lcd_animation_page_create(&animation_page);
     ESP_GOTO_ON_FALSE(pages[ANIMATION_PAGE], ESP_ERR_NO_MEM, done, TAG, "create animation page");
+    lcd_volume_page_t volume_page;
+    pages[VOLUME_PAGE] = lcd_volume_page_create(&volume_page);
+    ESP_GOTO_ON_FALSE(pages[VOLUME_PAGE], ESP_ERR_NO_MEM, done, TAG, "create volume page");
+    lv_obj_t *playback_roller;
+    pages[PLAYBACK_PAGE] = lcd_playback_page_create(
+        &playback_roller, atomic_load_explicit(&requested_audio_option, memory_order_relaxed));
+    ESP_GOTO_ON_FALSE(pages[PLAYBACK_PAGE], ESP_ERR_NO_MEM, done, TAG, "create playback page");
     environment_timer = lv_timer_create(refresh_environment, ENV_REFRESH_MS, &dashboard);
     ESP_GOTO_ON_FALSE(environment_timer, ESP_ERR_NO_MEM, done, TAG, "create environment timer");
     history.last_tick = lv_tick_get();
@@ -533,6 +576,12 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
             (next_page != current_page || lv_tick_elaps(last_weather_tick) >= WEATHER_PAGE_TICK_MS)) {
             lcd_weather_page_update(&weather_page);
             last_weather_tick = lv_tick_get();
+        }
+        if (next_page == VOLUME_PAGE) {
+            lcd_volume_page_update(&volume_page);
+        } else if (next_page == PLAYBACK_PAGE) {
+            lcd_playback_page_select(playback_roller,
+                                     atomic_load_explicit(&requested_audio_option, memory_order_relaxed));
         }
         current_page = next_page;
         lv_timer_handler();

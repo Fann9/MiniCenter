@@ -119,13 +119,19 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 GIF 页左侧显示白底文字，右侧循环播放 `IMG_6881.gif` 的 128 × 122 适配版，保留全部 83 帧和每帧 100 ms 的间隔。动画等比放大并裁切以填满右栏，退出该页释放解码内存。首次烧录使用 `idf.py flash`，将动画写入 `lcd_anim` 分区。本机已有的 `sdkconfig.voice` 需要启用 `CONFIG_LV_USE_GIF`。
 
+在 GIF 页双击 SW3（GPIO34）进入音量页。单击 SW3 翻上一页，单击 SW2（GPIO0）翻下一页，在音量页和播放选择页之间循环。两个子页都可双击 SW2 返回 GIF 页。
+
+在播放选择页，长按 SW3 向上选一项，长按 SW2 向下选一项。双击 SW3 播放居中显示的「语音播报」或「春日影」。
+
+在音量页，按住 SW3 减小音量，按住 SW2 增大音量。约 1 秒后开始调整，继续按住时每 200 ms 调整 5 个百分点，松手停止。音量条显示音乐和语音共用的音量，也会反映串口 `volume` 的调整。
+
 [LCD 组件](components/lcd/lcd_environment.c) 使用 LVGL 9.4 绘制实时数值和曲线。奶蛙底图以小端 RGB565 嵌入固件，LCD 通过 ST7789 的 8080 并口分块刷新。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf)
 
 ## 板载按键测试
 
 按键从 [MultiButton 1.1.1](https://github.com/0x1abin/MultiButton/tree/584881892f244a43a7c56ce005618b9d981ec10b) 移植。原理图中的 SW2 接 GPIO0，SW3 接 GPIO34。两路使用板上的 10 kΩ 上拉，按下为低电平。GPIO0 还用于自动下载和启动模式选择，正常启动时请先松开 SW2。
 
-板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。单击切页，GPIO34 双击确定，GPIO0 双击返回，长按只输出事件日志。
+板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。单击切页，GPIO34 双击确定，GPIO0 双击返回。音量子页用按住事件连续调节音量。
 
 ## MX-02P 蓝牙连接
 

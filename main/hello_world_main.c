@@ -142,6 +142,46 @@ static void uart_report_readings(const sensor_sample_t *sample)
     }
 }
 
+static void request_music_playback(void)
+{
+    const esp_err_t err = iis_music_request();
+    if (err == ESP_OK) {
+        uart_sendf("Music queued\r\n");
+    } else if (err == ESP_ERR_TIMEOUT) {
+        uart_sendf("Audio queue full\r\n");
+    } else {
+        uart_sendf("Audio unavailable (%s)\r\n", esp_err_to_name(err));
+    }
+}
+
+static void request_sensor_announcement(void)
+{
+    const sensor_sample_t sample = copy_latest_sample();
+    const bool bus_ready = sample.sequence != 0 && sample.bus_status == ESP_OK;
+    const iis_voice_sample_t announcement = {
+        .temperature_c = sample.aht20.temperature_c,
+        .humidity_pct = sample.aht20.relative_humidity_pct,
+        .illuminance_lx = sample.illuminance_lx,
+        .aht20_valid = bus_ready && sample.aht20_init_status == ESP_OK && sample.aht20_read_status == ESP_OK,
+        .bh1750_valid = bus_ready && sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK,
+    };
+    const esp_err_t err = iis_voice_request(&announcement);
+    switch (err) {
+    case ESP_OK:
+        uart_sendf("Voice announcement queued\r\n");
+        break;
+    case ESP_ERR_NOT_FOUND:
+        uart_sendf("No valid sensor readings to announce\r\n");
+        break;
+    case ESP_ERR_TIMEOUT:
+        uart_sendf("Voice queue full\r\n");
+        break;
+    default:
+        uart_sendf("Voice unavailable (%s)\r\n", esp_err_to_name(err));
+        break;
+    }
+}
+
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
     static const char weather_command[] = "weather";
@@ -188,43 +228,13 @@ static bool handle_serial_command(const uint8_t *line, size_t length)
 
     static const char music_command[] = "music";
     if (length == sizeof(music_command) - 1 && memcmp(line, music_command, length) == 0) {
-        const esp_err_t err = iis_music_request();
-        if (err == ESP_OK) {
-            uart_sendf("Music queued\r\n");
-        } else if (err == ESP_ERR_TIMEOUT) {
-            uart_sendf("Audio queue full\r\n");
-        } else {
-            uart_sendf("Audio unavailable (%s)\r\n", esp_err_to_name(err));
-        }
+        request_music_playback();
         return true;
     }
 
     static const char speak_command[] = "speak";
     if (length == sizeof(speak_command) - 1 && memcmp(line, speak_command, length) == 0) {
-        const sensor_sample_t sample = copy_latest_sample();
-        const bool bus_ready = sample.sequence != 0 && sample.bus_status == ESP_OK;
-        const iis_voice_sample_t announcement = {
-            .temperature_c = sample.aht20.temperature_c,
-            .humidity_pct = sample.aht20.relative_humidity_pct,
-            .illuminance_lx = sample.illuminance_lx,
-            .aht20_valid = bus_ready && sample.aht20_init_status == ESP_OK && sample.aht20_read_status == ESP_OK,
-            .bh1750_valid = bus_ready && sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK,
-        };
-        const esp_err_t err = iis_voice_request(&announcement);
-        switch (err) {
-        case ESP_OK:
-            uart_sendf("Voice announcement queued\r\n");
-            break;
-        case ESP_ERR_NOT_FOUND:
-            uart_sendf("No valid sensor readings to announce\r\n");
-            break;
-        case ESP_ERR_TIMEOUT:
-            uart_sendf("Voice queue full\r\n");
-            break;
-        default:
-            uart_sendf("Voice unavailable (%s)\r\n", esp_err_to_name(err));
-            break;
-        }
+        request_sensor_announcement();
         return true;
     }
 
@@ -413,11 +423,22 @@ static void lcd_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static void navigate_lcd(board_button_t button, board_button_click_t click)
+static void handle_lcd_button(board_button_t button, board_button_event_t event)
 {
     const bool forward_button = button == BOARD_BUTTON_SW2;
-    if (click == BOARD_BUTTON_DOUBLE_CLICK) {
-        lcd_request_navigation(forward_button ? LCD_NAV_BACK : LCD_NAV_CONFIRM);
+    if (event == BOARD_BUTTON_LONG_PRESS || event == BOARD_BUTTON_HOLD) {
+        lcd_request_hold(forward_button, event == BOARD_BUTTON_HOLD);
+    } else if (event == BOARD_BUTTON_DOUBLE_CLICK) {
+        switch (lcd_request_navigation(forward_button ? LCD_NAV_BACK : LCD_NAV_CONFIRM)) {
+        case LCD_AUDIO_MUSIC:
+            request_music_playback();
+            break;
+        case LCD_AUDIO_ANNOUNCEMENT:
+            request_sensor_announcement();
+            break;
+        case LCD_AUDIO_NONE:
+            break;
+        }
     } else {
         lcd_request_navigation(forward_button ? LCD_NAV_NEXT : LCD_NAV_PREVIOUS);
     }
@@ -464,7 +485,7 @@ void app_main(void)
     BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 6144, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
-    esp_err_t button_status = board_buttons_start(navigate_lcd);
+    esp_err_t button_status = board_buttons_start(handle_lcd_button);
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
     }

@@ -1,7 +1,7 @@
 idf_component_register(SRCS "lcd_environment.c" "lcd_weather_page.c" "lcd_weather_temperature_font.c"
-                            "lcd_animation_page.c"
+                            "lcd_animation_page.c" "lcd_volume_page.c" "lcd_playback_page.c" "lcd_audio_font.c"
                        INCLUDE_DIRS "include"
-                       PRIV_REQUIRES esp_lcd esp_partition esp_timer esptool_py freertos heap weather
+                       PRIV_REQUIRES esp_lcd esp_partition esp_timer esptool_py freertos heap iis weather
                        EMBED_FILES "dashboard.rgb565" "weather_background.rgb565" "weather_conditions.rgb565"
                                    "weather_temperature_glyphs.bin" "animation_caption.rgb565" "startup_logo.rgb565")
 

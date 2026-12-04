@@ -12,8 +12,10 @@ typedef enum {
 typedef enum {
     BOARD_BUTTON_SINGLE_CLICK,
     BOARD_BUTTON_DOUBLE_CLICK,
-} board_button_click_t;
+    BOARD_BUTTON_LONG_PRESS,
+    BOARD_BUTTON_HOLD,
+} board_button_event_t;
 
-typedef void (*board_button_click_cb_t)(board_button_t button, board_button_click_t click);
+typedef void (*board_button_event_cb_t)(board_button_t button, board_button_event_t event);
 
-esp_err_t board_buttons_start(board_button_click_cb_t on_click);
+esp_err_t board_buttons_start(board_button_event_cb_t on_event);

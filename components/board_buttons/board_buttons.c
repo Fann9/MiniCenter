@@ -24,10 +24,12 @@ static const struct {
 };
 
 #define BUTTON_COUNT (sizeof(board_keys) / sizeof(board_keys[0]))
+#define HOLD_REPEAT_US 200000
 
 static Button buttons[BUTTON_COUNT];
+static int64_t next_hold_time[BUTTON_COUNT];
 static esp_timer_handle_t poll_timer;
-static board_button_click_cb_t click_callback;
+static board_button_event_cb_t event_callback;
 
 static uint8_t read_button(uint8_t id)
 {
@@ -43,12 +45,23 @@ static void report_event(Button *button, void *user_data)
     };
     const uint8_t id = button->button_id;
     const ButtonEvent event = button_get_event(button);
-    ESP_LOGI(TAG, "%s GPIO%d %s", board_keys[id].name, board_keys[id].gpio,
-             names[event]);
-    if (click_callback && (event == BTN_SINGLE_CLICK || event == BTN_DOUBLE_CLICK)) {
-        const board_button_click_t click = event == BTN_SINGLE_CLICK ? BOARD_BUTTON_SINGLE_CLICK :
+    if (event != BTN_LONG_PRESS_HOLD) {
+        ESP_LOGI(TAG, "%s GPIO%d %s", board_keys[id].name, board_keys[id].gpio, names[event]);
+    }
+    if (!event_callback) {
+        return;
+    }
+    if (event == BTN_LONG_PRESS_START || event == BTN_LONG_PRESS_HOLD) {
+        const int64_t now = esp_timer_get_time();
+        const bool started = event == BTN_LONG_PRESS_START;
+        if (started || now >= next_hold_time[id]) {
+            next_hold_time[id] = now + HOLD_REPEAT_US;
+            event_callback((board_button_t)id, started ? BOARD_BUTTON_LONG_PRESS : BOARD_BUTTON_HOLD);
+        }
+    } else {
+        const board_button_event_t click = event == BTN_SINGLE_CLICK ? BOARD_BUTTON_SINGLE_CLICK :
                                                                        BOARD_BUTTON_DOUBLE_CLICK;
-        click_callback((board_button_t)id, click);
+        event_callback((board_button_t)id, click);
     }
 }
 
@@ -61,6 +74,7 @@ static void button_task(void *arg)
         button_attach(button, BTN_SINGLE_CLICK, report_event, NULL);
         button_attach(button, BTN_DOUBLE_CLICK, report_event, NULL);
         button_attach(button, BTN_LONG_PRESS_START, report_event, NULL);
+        button_attach(button, BTN_LONG_PRESS_HOLD, report_event, NULL);
         button_start(button);
     }
 
@@ -75,7 +89,7 @@ static void notify_button_task(void *arg)
     xTaskNotifyGive((TaskHandle_t)arg);
 }
 
-esp_err_t board_buttons_start(board_button_click_cb_t on_click)
+esp_err_t board_buttons_start(board_button_event_cb_t on_event)
 {
     ESP_RETURN_ON_FALSE(poll_timer == NULL, ESP_ERR_INVALID_STATE, TAG, "buttons already started");
 
@@ -89,7 +103,7 @@ esp_err_t board_buttons_start(board_button_click_cb_t on_click)
     };
     ESP_RETURN_ON_ERROR(gpio_config(&config), TAG, "configure button inputs");
 
-    click_callback = on_click;
+    event_callback = on_event;
     TaskHandle_t task;
     ESP_RETURN_ON_FALSE(xTaskCreate(button_task, "buttons", 3072, NULL, 5, &task) == pdPASS,
                         ESP_ERR_NO_MEM, TAG, "create button task");
