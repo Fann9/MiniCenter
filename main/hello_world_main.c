@@ -143,6 +143,28 @@ static void uart_report_readings(const sensor_sample_t *sample)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    static const char volume_command[] = "volume";
+    const size_t volume_length = sizeof(volume_command) - 1;
+    if (length >= volume_length && memcmp(line, volume_command, volume_length) == 0 &&
+        (length == volume_length || line[volume_length] == ' ')) {
+        const size_t value_start = volume_length + 1;
+        int percent = 0;
+        size_t i = value_start;
+        for (; i < length; ++i) {
+            const int digit = line[i] - '0';
+            if (digit < 0 || digit > 9 || percent > 100) {
+                break;
+            }
+            percent = percent * 10 + digit;
+        }
+        if (length <= value_start || i != length || iis_audio_set_volume(percent) != ESP_OK) {
+            uart_sendf("Usage: volume <0-100>\r\n");
+        } else {
+            uart_sendf("Volume set to %d%%\r\n", percent);
+        }
+        return true;
+    }
+
     static const char music_command[] = "music";
     if (length == sizeof(music_command) - 1 && memcmp(line, music_command, length) == 0) {
         const esp_err_t err = iis_music_request();

@@ -17,3 +17,4 @@ typedef struct {
 esp_err_t iis_voice_start(void);
 esp_err_t iis_voice_request(const iis_voice_sample_t *sample);
 esp_err_t iis_music_request(void);
+esp_err_t iis_audio_set_volume(int percent);
