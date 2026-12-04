@@ -28,6 +28,7 @@
 
 #define LCD_WIDTH 320
 #define LCD_HEIGHT 170
+#define STARTUP_LOGO_HEIGHT 86
 #define LCD_X_OFFSET 0
 #define LCD_Y_OFFSET 35
 #define LCD_INVERT_COLORS true
@@ -56,6 +57,7 @@ enum {
 };
 
 enum {
+    SPLASH_PAGE,
     DASHBOARD_PAGE,
     WEATHER_PAGE,
     ANIMATION_PAGE,
@@ -64,9 +66,23 @@ enum {
 };
 
 static const char *const TAG = "lcd_environment";
-static atomic_int requested_page = DASHBOARD_PAGE;
+static atomic_int requested_page = SPLASH_PAGE;
+extern const uint8_t startup_logo_start[] asm("_binary_startup_logo_rgb565_start");
+extern const uint8_t startup_logo_end[] asm("_binary_startup_logo_rgb565_end");
 extern const uint8_t dashboard_start[] asm("_binary_dashboard_rgb565_start");
 extern const uint8_t dashboard_end[] asm("_binary_dashboard_rgb565_end");
+
+static const lv_image_dsc_t startup_logo = {
+    .header = {
+        .magic = LV_IMAGE_HEADER_MAGIC,
+        .cf = LV_COLOR_FORMAT_RGB565,
+        .w = LCD_WIDTH,
+        .h = STARTUP_LOGO_HEIGHT,
+        .stride = LCD_WIDTH * 2,
+    },
+    .data_size = LCD_WIDTH * STARTUP_LOGO_HEIGHT * 2,
+    .data = startup_logo_start,
+};
 
 static const lv_image_dsc_t background = {
     .header = {
@@ -125,13 +141,17 @@ typedef struct {
 void lcd_request_navigation(lcd_navigation_action_t action)
 {
     const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
+    if (page == SPLASH_PAGE) {
+        atomic_store_explicit(&requested_page, WEATHER_PAGE, memory_order_relaxed);
+        return;
+    }
     int target = page;
     switch (action) {
     case LCD_NAV_PREVIOUS:
     case LCD_NAV_NEXT: {
         const bool in_trends = page >= FIRST_TREND_PAGE;
         const int first = in_trends ? FIRST_TREND_PAGE : DASHBOARD_PAGE;
-        const int count = in_trends ? TREND_COUNT : FIRST_TREND_PAGE;
+        const int count = in_trends ? TREND_COUNT : FIRST_TREND_PAGE - DASHBOARD_PAGE;
         const int step = action == LCD_NAV_NEXT ? 1 : -1;
         target = first + (page - first + count + step) % count;
         break;
@@ -207,6 +227,16 @@ static void refresh_environment(lv_timer_t *timer)
     set_reading(dashboard->temperature, sample.aht20_valid, sample.temperature_c, 1);
     set_reading(dashboard->humidity, sample.aht20_valid, sample.humidity_pct, 1);
     set_reading(dashboard->illuminance, sample.bh1750_valid, sample.illuminance_lx, 0);
+}
+
+static void create_splash(lv_obj_t *screen)
+{
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(screen, lv_color_white(), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    lv_obj_t *image = lv_image_create(screen);
+    lv_image_set_src(image, &startup_logo);
+    lv_obj_center(image);
 }
 
 static dashboard_t create_dashboard(lv_obj_t *screen, lcd_read_environment_t read)
@@ -382,6 +412,7 @@ static int show_requested_page(lv_obj_t *const pages[], int current_page)
     }
     lv_screen_load(pages[page]);
     static const char *const main_pages[] = {
+        [SPLASH_PAGE] = "开屏",
         [DASHBOARD_PAGE] = "奶蛙",
         [WEATHER_PAGE] = "天气预报",
         [ANIMATION_PAGE] = "GIF",
@@ -427,6 +458,8 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     lv_timer_t *history_timer = NULL;
     lcd_animation_page_t animation_page = {0};
     bool lvgl_started = false;
+    ESP_GOTO_ON_FALSE((uintptr_t)startup_logo_end - (uintptr_t)startup_logo_start == startup_logo.data_size,
+                      ESP_ERR_INVALID_SIZE, done, TAG, "unexpected startup logo size");
     ESP_GOTO_ON_FALSE((uintptr_t)dashboard_end - (uintptr_t)dashboard_start == background.data_size,
                       ESP_ERR_INVALID_SIZE, done, TAG, "unexpected dashboard image size");
     ESP_GOTO_ON_ERROR(esp_lcd_new_i80_bus(&bus_config, &bus), done, TAG, "create i80 bus");
@@ -456,9 +489,17 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     lv_display_add_event_cb(display, align_redraw_area, LV_EVENT_INVALIDATE_AREA, NULL);
     lv_display_set_flush_cb(display, flush_pixels);
 
-    lv_obj_t *screen = lv_display_get_screen_active(display);
-    dashboard_t dashboard = create_dashboard(screen, read_environment);
-    lv_obj_t *pages[PAGE_COUNT] = {[DASHBOARD_PAGE] = screen};
+    lv_obj_t *splash = lv_display_get_screen_active(display);
+    create_splash(splash);
+    lv_refr_now(display);
+    ESP_GOTO_ON_ERROR(transfer.status, done, TAG, "draw startup logo");
+    ESP_GOTO_ON_ERROR(esp_lcd_panel_disp_on_off(panel, true), done, TAG, "enable display");
+    ESP_LOGI(TAG, "LCD page: 开屏 (%dx%d landscape)", LCD_WIDTH, LCD_HEIGHT);
+
+    lv_obj_t *pages[PAGE_COUNT] = {[SPLASH_PAGE] = splash};
+    pages[DASHBOARD_PAGE] = lv_obj_create(NULL);
+    ESP_GOTO_ON_FALSE(pages[DASHBOARD_PAGE], ESP_ERR_NO_MEM, done, TAG, "create dashboard page");
+    dashboard_t dashboard = create_dashboard(pages[DASHBOARD_PAGE], read_environment);
     history_t history = {.read = read_environment};
     for (int i = 0; i < TREND_COUNT; ++i) {
         pages[FIRST_TREND_PAGE + i] = create_trend_page(&history.trends[i], i);
@@ -475,12 +516,8 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     history_timer = lv_timer_create(record_history, HISTORY_INTERVAL_MS, &history);
     ESP_GOTO_ON_FALSE(history_timer, ESP_ERR_NO_MEM, done, TAG, "create history timer");
     refresh_environment(environment_timer);
-    lv_refr_now(display);
-    ESP_GOTO_ON_ERROR(transfer.status, done, TAG, "draw dashboard");
-    ESP_GOTO_ON_ERROR(esp_lcd_panel_disp_on_off(panel, true), done, TAG, "enable display");
-    ESP_LOGI(TAG, "LCD page: 奶蛙 (%dx%d landscape)", LCD_WIDTH, LCD_HEIGHT);
 
-    int current_page = DASHBOARD_PAGE;
+    int current_page = SPLASH_PAGE;
     uint32_t last_weather_tick = 0;
     while (transfer.status == ESP_OK) {
         const int next_page = show_requested_page(pages, current_page);

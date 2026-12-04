@@ -3,7 +3,7 @@ idf_component_register(SRCS "lcd_environment.c" "lcd_weather_page.c" "lcd_weathe
                        INCLUDE_DIRS "include"
                        PRIV_REQUIRES esp_lcd esp_partition esp_timer esptool_py freertos heap weather
                        EMBED_FILES "dashboard.rgb565" "weather_background.rgb565" "weather_conditions.rgb565"
-                                   "weather_temperature_glyphs.bin" "animation_caption.rgb565")
+                                   "weather_temperature_glyphs.bin" "animation_caption.rgb565" "startup_logo.rgb565")
 
 set(animation_file "${CMAKE_CURRENT_BINARY_DIR}/lcd_animation.gif")
 configure_file("lcd_animation.gif" "${animation_file}" COPYONLY)
