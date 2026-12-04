@@ -16,6 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
+#include "iis_audio_test.h"
 #include "lcd_color_test.h"
 // #include "mx02p.h"
 #include "sdkconfig.h"
@@ -313,6 +314,12 @@ static void lcd_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static void audio_task(void *arg)
+{
+    iis_run_audio_test();
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     const uart_config_t uart_config = {
@@ -353,5 +360,9 @@ void app_main(void)
     esp_err_t button_status = board_buttons_start();
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
+    }
+
+    if (xTaskCreate(audio_task, "audio", 4096, NULL, 5, NULL) != pdPASS) {
+        uart_sendf("Audio task creation failed\r\n");
     }
 }

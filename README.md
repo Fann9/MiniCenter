@@ -129,6 +129,12 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 连接失败、收到断线通知或串口发送失败时，固件暂停蓝牙发送，GPIO32 继续响应卧室灯指令。要再次尝试连接，在 UART0 串口以 115200 baud 发送 `ble` 并按回车。连接恢复后会同步最新灯态。
 
+## 板载功放测试
+
+独立音频任务通过 I2S1 向 MAX98357A 发送 48 kHz、16 位 Philips I²S 音频。GPIO14 是 BCLK，GPIO13 是 LRCLK，GPIO19 是音频数据。扬声器的两根线分别接功放的 `OUTP` 和 `OUTN`。
+
+上电后，扬声器循环播放 400 Hz 低音和 800 Hz 高音。每个音长 300 ms，两音之间静音 150 ms，每轮结束静音 750 ms。115200 波特率串口会打印 `I2S ready` 和 `playing 400 Hz then 800 Hz`。
+
 ## Example folder contents
 
 [hello_world_main.c](main/hello_world_main.c) starts a sensor task that owns
@@ -150,6 +156,7 @@ Below is short explanation of remaining files in the project folder.
 │   ├── ble                    MX-02P connection to MiniLight
 │   ├── board_buttons          MultiButton and board GPIO inputs
 │   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
+│   ├── iis                    MAX98357A audio test on I2S1
 │   ├── lcd                    ST7789 color test
 │   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output
