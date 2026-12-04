@@ -16,7 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
-#include "iis_audio_test.h"
+#include "iis_voice.h"
 #include "lcd_color_test.h"
 // #include "mx02p.h"
 #include "sdkconfig.h"
@@ -143,6 +143,48 @@ static void uart_report_readings(const sensor_sample_t *sample)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    static const char music_command[] = "music";
+    if (length == sizeof(music_command) - 1 && memcmp(line, music_command, length) == 0) {
+        const esp_err_t err = iis_music_request();
+        if (err == ESP_OK) {
+            uart_sendf("Music queued\r\n");
+        } else if (err == ESP_ERR_TIMEOUT) {
+            uart_sendf("Audio queue full\r\n");
+        } else {
+            uart_sendf("Audio unavailable (%s)\r\n", esp_err_to_name(err));
+        }
+        return true;
+    }
+
+    static const char speak_command[] = "speak";
+    if (length == sizeof(speak_command) - 1 && memcmp(line, speak_command, length) == 0) {
+        const sensor_sample_t sample = copy_latest_sample();
+        const bool bus_ready = sample.sequence != 0 && sample.bus_status == ESP_OK;
+        const iis_voice_sample_t announcement = {
+            .temperature_c = sample.aht20.temperature_c,
+            .humidity_pct = sample.aht20.relative_humidity_pct,
+            .illuminance_lx = sample.illuminance_lx,
+            .aht20_valid = bus_ready && sample.aht20_init_status == ESP_OK && sample.aht20_read_status == ESP_OK,
+            .bh1750_valid = bus_ready && sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK,
+        };
+        const esp_err_t err = iis_voice_request(&announcement);
+        switch (err) {
+        case ESP_OK:
+            uart_sendf("Voice announcement queued\r\n");
+            break;
+        case ESP_ERR_NOT_FOUND:
+            uart_sendf("No valid sensor readings to announce\r\n");
+            break;
+        case ESP_ERR_TIMEOUT:
+            uart_sendf("Voice queue full\r\n");
+            break;
+        default:
+            uart_sendf("Voice unavailable (%s)\r\n", esp_err_to_name(err));
+            break;
+        }
+        return true;
+    }
+
 #if 0 // MX-02P is temporarily excluded from the build.
     static const char ble_command[] = "ble";
     if (length == sizeof(ble_command) - 1 && memcmp(line, ble_command, length) == 0) {
@@ -314,12 +356,6 @@ static void lcd_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static void audio_task(void *arg)
-{
-    iis_run_audio_test();
-    vTaskDelete(NULL);
-}
-
 void app_main(void)
 {
     const uart_config_t uart_config = {
@@ -349,6 +385,10 @@ void app_main(void)
     if (mqtt_status != ESP_OK) {
         uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
     }
+    esp_err_t voice_status = iis_voice_start();
+    if (voice_status != ESP_OK) {
+        uart_sendf("Voice startup failed (%s)\r\n", esp_err_to_name(voice_status));
+    }
     BaseType_t uart_task_result = xTaskCreate(uart_task, "serial", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
@@ -360,9 +400,5 @@ void app_main(void)
     esp_err_t button_status = board_buttons_start();
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
-    }
-
-    if (xTaskCreate(audio_task, "audio", 4096, NULL, 5, NULL) != pdPASS) {
-        uart_sendf("Audio task creation failed\r\n");
     }
 }

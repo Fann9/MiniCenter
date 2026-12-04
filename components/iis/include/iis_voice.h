@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: CC0-1.0 */
+
+#pragma once
+
+#include <stdbool.h>
+
+#include "esp_err.h"
+
+typedef struct {
+    double temperature_c;
+    double humidity_pct;
+    double illuminance_lx;
+    bool aht20_valid;
+    bool bh1750_valid;
+} iis_voice_sample_t;
+
+esp_err_t iis_voice_start(void);
+esp_err_t iis_voice_request(const iis_voice_sample_t *sample);
+esp_err_t iis_music_request(void);

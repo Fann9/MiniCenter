@@ -80,6 +80,8 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 | `wifi status` | 查看 Wi-Fi 配置、连接状态和当前 IPv4 |
 | `mqtt ip` | 查看当前 Broker IPv4 |
 | `mqtt ip <IPv4>` | 保存新的 Broker IPv4 到 NVS，并重新连接 1883 端口 |
+| `speak` | 播报最近一次采样的有效环境数据 |
+| `music` | 播放一遍内置的音乐片段 |
 
 收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
 
@@ -129,11 +131,15 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 连接失败、收到断线通知或串口发送失败时，固件暂停蓝牙发送，GPIO32 继续响应卧室灯指令。要再次尝试连接，在 UART0 串口以 115200 baud 发送 `ble` 并按回车。连接恢复后会同步最新灯态。
 
-## 板载功放测试
+## 离线语音和音乐
 
-独立音频任务通过 I2S1 向 MAX98357A 发送 48 kHz、16 位 Philips I²S 音频。GPIO14 是 BCLK，GPIO13 是 LRCLK，GPIO19 是音频数据。扬声器的两根线分别接功放的 `OUTP` 和 `OUTN`。
+在 115200 波特率的串口发送 `speak` 并按回车，ESP32 拼接语音片段，依次播报当前温度、相对湿度和照度。温度和湿度保留一位小数，照度四舍五入到整数。播报使用同一次采样的快照，并跳过暂无有效读数的传感器。
 
-上电后，扬声器循环播放 400 Hz 低音和 800 Hz 高音。每个音长 300 ms，两音之间静音 150 ms，每轮结束静音 750 ms。115200 波特率串口会打印 `I2S ready` 和 `playing 400 Hz then 800 Hz`。
+音频任务通过 I2S1 向 MAX98357A 发送 16 kHz、16 位 Philips I²S 音频。GPIO14 是 BCLK，GPIO13 是 LRCLK，GPIO19 是音频数据。扬声器的两根线分别接 `OUTP` 和 `OUTN`。
+
+发送 `music` 并按回车会播放约 16.1 秒的内置音轨。语音和音乐共用一个音频任务，按请求顺序播放。
+
+`components/iis/voice` 存放 22 段语音和一段音乐，格式为小端、16 位、16 kHz 单声道 PCM。构建时将它们打包为 `voice.bin`，使用 `idf.py flash` 会同时烧录分区表、应用和音频分区。项目使用本机 `sdkconfig.voice` 和 `partitions_voice.csv`，应用和音频分区各为 2 MiB。
 
 ## Example folder contents
 
@@ -156,7 +162,7 @@ Below is short explanation of remaining files in the project folder.
 │   ├── ble                    MX-02P connection to MiniLight
 │   ├── board_buttons          MultiButton and board GPIO inputs
 │   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
-│   ├── iis                    MAX98357A audio test on I2S1
+│   ├── iis                    Offline speech on I2S1 with MAX98357A
 │   ├── lcd                    ST7789 color test
 │   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output

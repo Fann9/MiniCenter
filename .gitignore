@@ -3,6 +3,10 @@
 /sdkconfig
 /sdkconfig.defaults
 /sdkconfig.old
+/sdkconfig.lcd
+/sdkconfig.lcd.old
+/sdkconfig.voice
+/sdkconfig.voice.old
 /managed_components/
 /dependencies.lock
 /components/house_mqtt/mqtt_local_config.h
