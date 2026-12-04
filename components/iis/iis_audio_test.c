@@ -76,7 +76,7 @@ static esp_err_t play_silence(i2s_chan_handle_t tx, pcm_frame_t *frames, int dur
 
 void iis_run_audio_test(void)
 {
-    i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     channel_config.dma_frame_num = PCM_BLOCK_FRAMES;
     channel_config.auto_clear_after_cb = true;
 
