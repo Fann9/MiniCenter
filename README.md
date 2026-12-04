@@ -83,6 +83,7 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 | `speak` | 播报最近一次采样的有效环境数据 |
 | `music` | 播放一遍内置的音乐片段 |
 | `volume <0-100>` | 实时设置语音和音乐的音量，`0` 为静音 |
+| `weather` | 查询福建福州从今天起三天的逐日天气预报 |
 
 收到 `MQTT broker IP saved:` 后可重启，再用 `mqtt ip` 确认地址保留。在 App 输入同一个服务器 IP。有认证时，在 App 使用同一组 Broker 账号和密码。等设备日志出现 `MQTT ready on sm01`，打开卧室页查看温度、湿度和照度。
 
@@ -131,6 +132,21 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 连接成功后，任务先同步 GPIO32 的当前灯态，随后在手动开关或低亮度模式改变灯态时发送对应的二进制帧。开灯为 `EE 60 F5 C3 86 FF`，关灯为 `EE 60 00 00 00 FF`。
 
 连接失败、收到断线通知或串口发送失败时，固件暂停蓝牙发送，GPIO32 继续响应卧室灯指令。要再次尝试连接，在 UART0 串口以 115200 baud 发送 `ble` 并按回车。连接恢复后会同步最新灯态。
+
+## 天气预报
+
+在本机的 `components/weather/weather_local_config.h` 中填写心知天气产品的 API 密钥。Git 会忽略这个文件。
+
+```c
+#define WEATHER_PUBLIC_KEY "your-public-key"
+#define WEATHER_PRIVATE_KEY "your-private-key"
+// 可选，用城市 V3 ID 或省市组合名称覆盖默认地点
+#define WEATHER_LOCATION "福建福州"
+// 可选，支持 1 到 15 天，实际天数取决于套餐
+#define WEATHER_DAYS 3
+```
+
+ESP32 连上 Wi-Fi 后，在 115200 波特率的串口发送 `weather` 并按回车。首次查询先通过 SNTP 校时，再通过 HTTPS 发送签名请求。串口打印数据来源、日期、白天和夜间天气、最低和最高温度。API 拒绝请求时会输出 HTTP 状态和心知状态码。
 
 ## 离线语音和音乐
 

@@ -21,6 +21,7 @@
 // #include "mx02p.h"
 #include "sdkconfig.h"
 #include "status_led.h"
+#include "weather.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 115200
@@ -143,6 +144,26 @@ static void uart_report_readings(const sensor_sample_t *sample)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    static const char weather_command[] = "weather";
+    if (length == sizeof(weather_command) - 1 && memcmp(line, weather_command, length) == 0) {
+        const esp_err_t err = weather_request();
+        switch (err) {
+        case ESP_OK:
+            uart_sendf("Weather request accepted\r\n");
+            break;
+        case ESP_ERR_NOT_FOUND:
+            uart_sendf("Set weather API keys in weather_local_config.h\r\n");
+            break;
+        case ESP_ERR_INVALID_STATE:
+            uart_sendf("Weather request already running\r\n");
+            break;
+        default:
+            uart_sendf("Weather unavailable (%s)\r\n", esp_err_to_name(err));
+            break;
+        }
+        return true;
+    }
+
     static const char volume_command[] = "volume";
     const size_t volume_length = sizeof(volume_command) - 1;
     if (length >= volume_length && memcmp(line, volume_command, volume_length) == 0 &&
