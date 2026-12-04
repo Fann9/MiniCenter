@@ -11,6 +11,7 @@
 /dependencies.lock
 /components/house_mqtt/mqtt_local_config.h
 /components/weather/weather_local_config.h
+/IMG_6881.gif
 
 # Local ESP-IDF activation and VS Code settings
 /export_idf.sh

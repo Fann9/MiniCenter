@@ -1,2 +1,3 @@
 *.rgb565 binary
 weather_temperature_glyphs.bin binary
+lcd_animation.gif binary

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: CC0-1.0 */
 
 #include "lcd_environment.h"
+#include "lcd_animation_page.h"
 #include "lcd_weather_page.h"
 
 #include <math.h>
@@ -53,6 +54,7 @@ enum {
     ILLUMINANCE,
     TREND_COUNT,
     WEATHER_PAGE = 1 + TREND_COUNT,
+    ANIMATION_PAGE,
     PAGE_COUNT,
 };
 
@@ -354,7 +356,15 @@ static int apply_page_turn(lv_obj_t *const pages[], int current_page)
     }
     const int page = (current_page + PAGE_COUNT + turns) % PAGE_COUNT;
     lv_screen_load(pages[page]);
-    const char *name = page == 0 ? "奶蛙" : page == WEATHER_PAGE ? "天气预报" : trend_styles[page - 1].title;
+    static const char *const special_pages[PAGE_COUNT] = {
+        [0] = "奶蛙",
+        [WEATHER_PAGE] = "天气预报",
+        [ANIMATION_PAGE] = "GIF",
+    };
+    const char *name = special_pages[page];
+    if (!name) {
+        name = trend_styles[page - 1].title;
+    }
     ESP_LOGI(TAG, "LCD page: %s", name);
     return page;
 }
@@ -393,6 +403,7 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     lv_display_t *display = NULL;
     lv_timer_t *environment_timer = NULL;
     lv_timer_t *history_timer = NULL;
+    lcd_animation_page_t animation_page = {0};
     bool lvgl_started = false;
     ESP_GOTO_ON_FALSE((uintptr_t)dashboard_end - (uintptr_t)dashboard_start == background.data_size,
                       ESP_ERR_INVALID_SIZE, done, TAG, "unexpected dashboard image size");
@@ -434,6 +445,8 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     lcd_weather_page_t weather_page = {0};
     pages[WEATHER_PAGE] = lcd_weather_page_create(&weather_page);
     ESP_GOTO_ON_FALSE(pages[WEATHER_PAGE], ESP_ERR_NO_MEM, done, TAG, "create weather page");
+    pages[ANIMATION_PAGE] = lcd_animation_page_create(&animation_page);
+    ESP_GOTO_ON_FALSE(pages[ANIMATION_PAGE], ESP_ERR_NO_MEM, done, TAG, "create animation page");
     environment_timer = lv_timer_create(refresh_environment, ENV_REFRESH_MS, &dashboard);
     ESP_GOTO_ON_FALSE(environment_timer, ESP_ERR_NO_MEM, done, TAG, "create environment timer");
     history.last_tick = lv_tick_get();
@@ -449,6 +462,14 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     uint32_t last_weather_tick = 0;
     while (transfer.status == ESP_OK) {
         const int next_page = apply_page_turn(pages, current_page);
+        if (next_page != current_page) {
+            if (current_page == ANIMATION_PAGE) {
+                lcd_animation_page_stop(&animation_page);
+            }
+            if (next_page == ANIMATION_PAGE) {
+                lcd_animation_page_start(&animation_page);
+            }
+        }
         if (next_page == WEATHER_PAGE &&
             (next_page != current_page || lv_tick_elaps(last_weather_tick) >= WEATHER_PAGE_TICK_MS)) {
             lcd_weather_page_update(&weather_page);
@@ -470,6 +491,7 @@ done:
     if (history_timer) {
         lv_timer_delete(history_timer);
     }
+    lcd_animation_page_stop(&animation_page);
     if (display) {
         lv_display_delete(display);
     }
