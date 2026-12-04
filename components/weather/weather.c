@@ -40,14 +40,20 @@
 
 _Static_assert(WEATHER_DAYS >= 1 && WEATHER_DAYS <= 15, "WEATHER_DAYS must be between 1 and 15");
 
-#define WEATHER_API "https://api.seniverse.com/v3/weather/daily.json"
+#define WEATHER_API "https://api.seniverse.com/v3/weather/"
 #define SIGNATURE_TTL_SECONDS 300
 #define SYNC_TIMEOUT_MS 15000
 #define HTTPS_TIMEOUT_MS 10000
-#define RESPONSE_CAPACITY (1024 + 768 * WEATHER_DAYS)
+#define MIN_REQUEST_INTERVAL_MS 1100
+#define FUZHOU_OFFSET_SECONDS (8 * 60 * 60)
+#define MAX_RESPONSE_DAYS (WEATHER_DAYS < WEATHER_DISPLAY_DAYS ? WEATHER_DISPLAY_DAYS : WEATHER_DAYS)
+#define RESPONSE_CAPACITY (1024 + 768 * MAX_RESPONSE_DAYS)
 
 static const char *const TAG = "weather";
 static atomic_bool request_running;
+static atomic_bool clock_synced;
+static portMUX_TYPE snapshot_lock = portMUX_INITIALIZER_UNLOCKED;
+static weather_snapshot_t latest_weather;
 
 typedef struct {
     char *body;
@@ -58,7 +64,6 @@ typedef struct {
 static esp_err_t sync_clock(void)
 {
     static bool sntp_started;
-    static bool clock_synced;
 
     if (!sntp_started) {
         const esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("pool.ntp.org");
@@ -68,14 +73,27 @@ static esp_err_t sync_clock(void)
         }
         sntp_started = true;
     }
-    if (!clock_synced) {
+    if (!atomic_load(&clock_synced)) {
         const esp_err_t err = esp_netif_sntp_sync_wait(pdMS_TO_TICKS(SYNC_TIMEOUT_MS));
         if (err != ESP_OK) {
             return err;
         }
-        clock_synced = true;
+        atomic_store(&clock_synced, true);
     }
     return ESP_OK;
+}
+
+time_t weather_local_time(void)
+{
+    return atomic_load(&clock_synced) ? time(NULL) + FUZHOU_OFFSET_SECONDS : 0;
+}
+
+weather_snapshot_t weather_read_snapshot(void)
+{
+    taskENTER_CRITICAL(&snapshot_lock);
+    const weather_snapshot_t snapshot = latest_weather;
+    taskEXIT_CRITICAL(&snapshot_lock);
+    return snapshot;
 }
 
 static bool url_encode(const char *input, char *out, size_t capacity)
@@ -155,7 +173,110 @@ static const char *json_string(const cJSON *object, const char *name)
     return cJSON_IsString(item) ? item->valuestring : NULL;
 }
 
-static void print_forecast(const char *body, int http_status)
+static bool json_int(const cJSON *object, const char *name, int min, int max, int *value)
+{
+    const char *text = json_string(object, name);
+    if (!text || !*text) {
+        return false;
+    }
+    char *end;
+    const long number = strtol(text, &end, 10);
+    if (text == end || *end || number < min || number > max) {
+        return false;
+    }
+    *value = (int)number;
+    return true;
+}
+
+static weather_condition_t weather_condition(const cJSON *now)
+{
+    int code;
+    if (!json_int(now, "code", 0, 99, &code)) {
+        return WEATHER_CONDITION_UNKNOWN;
+    }
+    if (code <= 3) {
+        return WEATHER_CONDITION_SUNNY;
+    }
+    if (code <= 8) {
+        return WEATHER_CONDITION_CLOUDY;
+    }
+    if (code == 9) {
+        return WEATHER_CONDITION_OVERCAST;
+    }
+    if (code <= 20) {
+        return WEATHER_CONDITION_RAIN;
+    }
+    if (code == 30) {
+        return WEATHER_CONDITION_FOG;
+    }
+    return WEATHER_CONDITION_UNKNOWN;
+}
+
+static bool is_fuzhou(const cJSON *location)
+{
+    const char *city = json_string(location, "name");
+    const char *path = json_string(location, "path");
+    return city && !strcmp(city, "福州") && path && strstr(path, "福建");
+}
+
+static void save_current(const cJSON *result)
+{
+    const cJSON *now = cJSON_GetObjectItemCaseSensitive(result, "now");
+    int temperature;
+    if (is_fuzhou(cJSON_GetObjectItemCaseSensitive(result, "location")) &&
+        json_int(now, "temperature", -90, 70, &temperature)) {
+        const weather_condition_t condition = weather_condition(now);
+        taskENTER_CRITICAL(&snapshot_lock);
+        latest_weather.current_c = temperature;
+        latest_weather.condition = condition;
+        latest_weather.current_valid = true;
+        taskEXIT_CRITICAL(&snapshot_lock);
+    }
+}
+
+static void save_forecast(const cJSON *result)
+{
+    const cJSON *daily = cJSON_GetObjectItemCaseSensitive(result, "daily");
+    const cJSON *location = cJSON_GetObjectItemCaseSensitive(result, "location");
+    const char *city = json_string(location, "name");
+    if (!cJSON_IsArray(daily) || !cJSON_GetArraySize(daily)) {
+        ESP_LOGW(TAG, "Weather API returned no daily forecast");
+        return;
+    }
+    const bool display_city = is_fuzhou(location);
+    weather_day_t days[WEATHER_DISPLAY_DAYS] = {0};
+    size_t stored_days = 0;
+    ESP_LOGI(TAG, "%s逐日预报 · 数据来源：心知天气", city ? city : WEATHER_LOCATION);
+    const cJSON *day;
+    cJSON_ArrayForEach(day, daily) {
+        const char *date = json_string(day, "date");
+        const char *day_text = json_string(day, "text_day");
+        const char *night_text = json_string(day, "text_night");
+        int high;
+        int low;
+        if (!date || strlen(date) != sizeof(days[0].date) - 1 || !day_text || !night_text ||
+            !json_int(day, "low", -90, 70, &low) || !json_int(day, "high", -90, 70, &high) || low > high) {
+            ESP_LOGW(TAG, "Weather API returned an incomplete daily forecast");
+            continue;
+        }
+        ESP_LOGI(TAG, "%s 白天 %s 夜间 %s 低温 %d°C 高温 %d°C", date, day_text, night_text, low, high);
+        if (display_city && stored_days < WEATHER_DISPLAY_DAYS) {
+            weather_day_t *entry = &days[stored_days++];
+            memcpy(entry->date, date, sizeof(entry->date));
+            entry->high_c = high;
+            entry->low_c = low;
+        }
+    }
+    if (stored_days) {
+        taskENTER_CRITICAL(&snapshot_lock);
+        memcpy(latest_weather.days, days, sizeof(days));
+        taskEXIT_CRITICAL(&snapshot_lock);
+    }
+}
+
+typedef void (*weather_response_handler_t)(const cJSON *result);
+
+static void handle_response(const char *body, int http_status, weather_response_handler_t handler)
 {
     cJSON *root = cJSON_Parse(body);
     if (http_status != 200) {
@@ -164,59 +285,31 @@ static void print_forecast(const char *body, int http_status)
     } else {
         const cJSON *results = cJSON_GetObjectItemCaseSensitive(root, "results");
         const cJSON *result = cJSON_GetArrayItem(results, 0);
-        const cJSON *daily = cJSON_GetObjectItemCaseSensitive(result, "daily");
-        const char *city = json_string(cJSON_GetObjectItemCaseSensitive(result, "location"), "name");
-        if (!cJSON_IsArray(daily) || !cJSON_GetArraySize(daily)) {
-            ESP_LOGW(TAG, "Weather API returned no daily forecast");
+        if (cJSON_IsObject(result)) {
+            handler(result);
         } else {
-            ESP_LOGI(TAG, "%s逐日预报 · 数据来源：心知天气", city ? city : WEATHER_LOCATION);
-            const cJSON *day;
-            cJSON_ArrayForEach(day, daily) {
-                const char *date = json_string(day, "date");
-                const char *day_text = json_string(day, "text_day");
-                const char *night_text = json_string(day, "text_night");
-                const char *low = json_string(day, "low");
-                const char *high = json_string(day, "high");
-                if (date && day_text && night_text && low && high) {
-                    ESP_LOGI(TAG, "%s 白天 %s 夜间 %s 低温 %s°C 高温 %s°C", date, day_text, night_text, low, high);
-                } else {
-                    ESP_LOGW(TAG, "Weather API returned an incomplete daily forecast");
-                }
-            }
+            ESP_LOGW(TAG, "Weather API returned no results");
         }
     }
     cJSON_Delete(root);
 }
 
-static void fetch_weather(void)
+static void request_weather(const char *endpoint, const char *location, const char *query,
+                            weather_response_handler_t handler)
 {
-    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
-    esp_netif_ip_info_t info;
-    if (!sta || !esp_netif_is_netif_up(sta) || esp_netif_get_ip_info(sta, &info) != ESP_OK || !info.ip.addr) {
-        ESP_LOGW(TAG, "Connect Wi-Fi before requesting weather");
-        return;
-    }
-    esp_err_t err = sync_clock();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "SNTP sync failed (%s); send weather to retry", esp_err_to_name(err));
-        return;
-    }
-
     char auth[96];
     char signature[85];
-    char location[160];
     const int auth_length = snprintf(auth, sizeof(auth), "ts=%" PRId64 "&ttl=%d&uid=%s",
                                      (int64_t)time(NULL), SIGNATURE_TTL_SECONDS, WEATHER_PUBLIC_KEY);
     if (auth_length < 0 || (size_t)auth_length >= sizeof(auth) ||
-        !create_signature(auth, signature, sizeof(signature)) ||
-        !url_encode(WEATHER_LOCATION, location, sizeof(location))) {
+        !create_signature(auth, signature, sizeof(signature))) {
         ESP_LOGW(TAG, "Could not prepare signed weather request");
         return;
     }
     char url[448];
     const int url_length = snprintf(url, sizeof(url),
-                                    WEATHER_API "?%s&sig=%s&location=%s&language=zh-Hans&unit=c&start=0&days=%d",
-                                    auth, signature, location, WEATHER_DAYS);
+                                    WEATHER_API "%s?%s&sig=%s&location=%s&language=zh-Hans&unit=c%s",
+                                    endpoint, auth, signature, location, query);
     if (url_length < 0 || (size_t)url_length >= sizeof(url)) {
         ESP_LOGW(TAG, "Weather URL too long");
         return;
@@ -237,41 +330,91 @@ static void fetch_weather(void)
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (client) {
-        err = esp_http_client_perform(client);
+        const esp_err_t err = esp_http_client_perform(client);
         const int status = esp_http_client_get_status_code(client);
+        esp_http_client_cleanup(client);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "Weather HTTPS request failed (%s)", esp_err_to_name(err));
         } else if (response.overflow) {
             ESP_LOGW(TAG, "Weather response exceeded buffer capacity");
         } else {
             response.body[response.length] = '\0';
-            print_forecast(response.body, status);
+            handle_response(response.body, status, handler);
         }
-        esp_http_client_cleanup(client);
     } else {
         ESP_LOGW(TAG, "Could not initialize weather HTTPS client");
     }
     free(response.body);
 }
 
+static bool have_api_keys(void)
+{
+    return WEATHER_PUBLIC_KEY[0] && WEATHER_PRIVATE_KEY[0];
+}
+
+static void fetch_weather(bool from_display)
+{
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    esp_netif_ip_info_t info;
+    if (!sta || !esp_netif_is_netif_up(sta) || esp_netif_get_ip_info(sta, &info) != ESP_OK || !info.ip.addr) {
+        ESP_LOGW(TAG, "Connect Wi-Fi before requesting weather");
+        return;
+    }
+    const esp_err_t err = sync_clock();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "SNTP sync failed (%s); send weather to retry", esp_err_to_name(err));
+        return;
+    }
+    if (!have_api_keys()) {
+        return;
+    }
+
+    char location[160];
+    if (!url_encode(WEATHER_LOCATION, location, sizeof(location))) {
+        ESP_LOGW(TAG, "Could not encode weather location");
+        return;
+    }
+    if (from_display) {
+        request_weather("now.json", location, "", save_current);
+        // The free plan permits one request per second.
+        vTaskDelay(pdMS_TO_TICKS(MIN_REQUEST_INTERVAL_MS) + 1);
+    }
+    char query[32];
+    snprintf(query, sizeof(query), "&start=0&days=%d", from_display ? WEATHER_DISPLAY_DAYS : WEATHER_DAYS);
+    request_weather("daily.json", location, query, save_forecast);
+}
+
 static void weather_task(void *arg)
 {
-    fetch_weather();
+    fetch_weather(arg != NULL);
+    // Space out successive requests, including manual commands and page refreshes.
+    vTaskDelay(pdMS_TO_TICKS(MIN_REQUEST_INTERVAL_MS) + 1);
     atomic_store(&request_running, false);
     vTaskDelete(NULL);
 }
 
-esp_err_t weather_request(void)
+static esp_err_t start_request(bool from_display)
 {
-    if (!WEATHER_PUBLIC_KEY[0] || !WEATHER_PRIVATE_KEY[0]) {
-        return ESP_ERR_NOT_FOUND;
-    }
+    static bool display_request;
     if (atomic_exchange(&request_running, true)) {
         return ESP_ERR_INVALID_STATE;
     }
-    if (xTaskCreate(weather_task, "weather", 6144, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(weather_task, "weather", 6144, from_display ? &display_request : NULL, 4, NULL) != pdPASS) {
         atomic_store(&request_running, false);
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
+}
+
+esp_err_t weather_request(void)
+{
+    return have_api_keys() ? start_request(false) : ESP_ERR_NOT_FOUND;
+}
+
+void weather_refresh_display(void)
+{
+    const esp_err_t err = start_request(true);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Could not start weather page refresh (%s)", esp_err_to_name(err));
+    }
 }

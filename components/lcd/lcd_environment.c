@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: CC0-1.0 */
 
 #include "lcd_environment.h"
+#include "lcd_weather_page.h"
 
 #include <math.h>
 #include <stdatomic.h>
@@ -33,6 +34,7 @@
 #define LCD_STRIP_BYTES (LCD_WIDTH * LCD_STRIP_ROWS * 2)
 #define LCD_WRITE_HZ 4000000
 #define ENV_REFRESH_MS 200
+#define WEATHER_PAGE_TICK_MS 250
 #define VALUE_X 50
 #define VALUE_WIDTH 55
 #define HISTORY_INTERVAL_MS 1000
@@ -50,7 +52,8 @@ enum {
     HUMIDITY,
     ILLUMINANCE,
     TREND_COUNT,
-    PAGE_COUNT = 1 + TREND_COUNT,
+    WEATHER_PAGE = 1 + TREND_COUNT,
+    PAGE_COUNT,
 };
 
 static const char *const TAG = "lcd_environment";
@@ -351,7 +354,8 @@ static int apply_page_turn(lv_obj_t *const pages[], int current_page)
     }
     const int page = (current_page + PAGE_COUNT + turns) % PAGE_COUNT;
     lv_screen_load(pages[page]);
-    ESP_LOGI(TAG, "LCD page: %s", page == 0 ? "奶蛙" : trend_styles[page - 1].title);
+    const char *name = page == 0 ? "奶蛙" : page == WEATHER_PAGE ? "天气预报" : trend_styles[page - 1].title;
+    ESP_LOGI(TAG, "LCD page: %s", name);
     return page;
 }
 
@@ -427,6 +431,9 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
         pages[i + 1] = create_trend_page(&history.trends[i], i);
         ESP_GOTO_ON_FALSE(pages[i + 1], ESP_ERR_NO_MEM, done, TAG, "create history page %d", i + 1);
     }
+    lcd_weather_page_t weather_page = {0};
+    pages[WEATHER_PAGE] = lcd_weather_page_create(&weather_page);
+    ESP_GOTO_ON_FALSE(pages[WEATHER_PAGE], ESP_ERR_NO_MEM, done, TAG, "create weather page");
     environment_timer = lv_timer_create(refresh_environment, ENV_REFRESH_MS, &dashboard);
     ESP_GOTO_ON_FALSE(environment_timer, ESP_ERR_NO_MEM, done, TAG, "create environment timer");
     history.last_tick = lv_tick_get();
@@ -439,8 +446,15 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     ESP_LOGI(TAG, "LCD page: 奶蛙 (%dx%d landscape)", LCD_WIDTH, LCD_HEIGHT);
 
     int current_page = 0;
+    uint32_t last_weather_tick = 0;
     while (transfer.status == ESP_OK) {
-        current_page = apply_page_turn(pages, current_page);
+        const int next_page = apply_page_turn(pages, current_page);
+        if (next_page == WEATHER_PAGE &&
+            (next_page != current_page || lv_tick_elaps(last_weather_tick) >= WEATHER_PAGE_TICK_MS)) {
+            lcd_weather_page_update(&weather_page);
+            last_weather_tick = lv_tick_get();
+        }
+        current_page = next_page;
         lv_timer_handler();
         vTaskDelay(pdMS_TO_TICKS(10) + 1);
     }
