@@ -53,13 +53,18 @@ enum {
     HUMIDITY,
     ILLUMINANCE,
     TREND_COUNT,
-    WEATHER_PAGE = 1 + TREND_COUNT,
+};
+
+enum {
+    DASHBOARD_PAGE,
+    WEATHER_PAGE,
     ANIMATION_PAGE,
-    PAGE_COUNT,
+    FIRST_TREND_PAGE,
+    PAGE_COUNT = FIRST_TREND_PAGE + TREND_COUNT,
 };
 
 static const char *const TAG = "lcd_environment";
-static atomic_int page_turns;
+static atomic_int requested_page = DASHBOARD_PAGE;
 extern const uint8_t dashboard_start[] asm("_binary_dashboard_rgb565_start");
 extern const uint8_t dashboard_end[] asm("_binary_dashboard_rgb565_end");
 
@@ -117,9 +122,30 @@ typedef struct {
     uint32_t last_sequence;
 } history_t;
 
-void lcd_request_page_turn(bool next)
+void lcd_request_navigation(lcd_navigation_action_t action)
 {
-    atomic_fetch_add_explicit(&page_turns, next ? 1 : -1, memory_order_relaxed);
+    const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
+    int target = page;
+    switch (action) {
+    case LCD_NAV_PREVIOUS:
+    case LCD_NAV_NEXT: {
+        const bool in_trends = page >= FIRST_TREND_PAGE;
+        const int first = in_trends ? FIRST_TREND_PAGE : DASHBOARD_PAGE;
+        const int count = in_trends ? TREND_COUNT : FIRST_TREND_PAGE;
+        const int step = action == LCD_NAV_NEXT ? 1 : -1;
+        target = first + (page - first + count + step) % count;
+        break;
+    }
+    case LCD_NAV_CONFIRM:
+        if (page == DASHBOARD_PAGE) {
+            target = FIRST_TREND_PAGE;
+        }
+        break;
+    case LCD_NAV_BACK:
+        target = DASHBOARD_PAGE;
+        break;
+    }
+    atomic_store_explicit(&requested_page, target, memory_order_relaxed);
 }
 
 static uint32_t lcd_ticks_ms(void)
@@ -348,23 +374,19 @@ static void record_history(lv_timer_t *timer)
     }
 }
 
-static int apply_page_turn(lv_obj_t *const pages[], int current_page)
+static int show_requested_page(lv_obj_t *const pages[], int current_page)
 {
-    const int turns = atomic_exchange_explicit(&page_turns, 0, memory_order_relaxed) % PAGE_COUNT;
-    if (turns == 0) {
+    const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
+    if (page == current_page) {
         return current_page;
     }
-    const int page = (current_page + PAGE_COUNT + turns) % PAGE_COUNT;
     lv_screen_load(pages[page]);
-    static const char *const special_pages[PAGE_COUNT] = {
-        [0] = "奶蛙",
+    static const char *const main_pages[] = {
+        [DASHBOARD_PAGE] = "奶蛙",
         [WEATHER_PAGE] = "天气预报",
         [ANIMATION_PAGE] = "GIF",
     };
-    const char *name = special_pages[page];
-    if (!name) {
-        name = trend_styles[page - 1].title;
-    }
+    const char *name = page < FIRST_TREND_PAGE ? main_pages[page] : trend_styles[page - FIRST_TREND_PAGE].title;
     ESP_LOGI(TAG, "LCD page: %s", name);
     return page;
 }
@@ -436,11 +458,11 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
 
     lv_obj_t *screen = lv_display_get_screen_active(display);
     dashboard_t dashboard = create_dashboard(screen, read_environment);
-    lv_obj_t *pages[PAGE_COUNT] = {screen};
+    lv_obj_t *pages[PAGE_COUNT] = {[DASHBOARD_PAGE] = screen};
     history_t history = {.read = read_environment};
     for (int i = 0; i < TREND_COUNT; ++i) {
-        pages[i + 1] = create_trend_page(&history.trends[i], i);
-        ESP_GOTO_ON_FALSE(pages[i + 1], ESP_ERR_NO_MEM, done, TAG, "create history page %d", i + 1);
+        pages[FIRST_TREND_PAGE + i] = create_trend_page(&history.trends[i], i);
+        ESP_GOTO_ON_FALSE(pages[FIRST_TREND_PAGE + i], ESP_ERR_NO_MEM, done, TAG, "create history page %d", i + 1);
     }
     lcd_weather_page_t weather_page = {0};
     pages[WEATHER_PAGE] = lcd_weather_page_create(&weather_page);
@@ -458,10 +480,10 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     ESP_GOTO_ON_ERROR(esp_lcd_panel_disp_on_off(panel, true), done, TAG, "enable display");
     ESP_LOGI(TAG, "LCD page: 奶蛙 (%dx%d landscape)", LCD_WIDTH, LCD_HEIGHT);
 
-    int current_page = 0;
+    int current_page = DASHBOARD_PAGE;
     uint32_t last_weather_tick = 0;
     while (transfer.status == ESP_OK) {
-        const int next_page = apply_page_turn(pages, current_page);
+        const int next_page = show_requested_page(pages, current_page);
         if (next_page != current_page) {
             if (current_page == ANIMATION_PAGE) {
                 lcd_animation_page_stop(&animation_page);

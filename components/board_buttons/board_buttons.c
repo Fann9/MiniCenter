@@ -45,8 +45,10 @@ static void report_event(Button *button, void *user_data)
     const ButtonEvent event = button_get_event(button);
     ESP_LOGI(TAG, "%s GPIO%d %s", board_keys[id].name, board_keys[id].gpio,
              names[event]);
-    if (event == BTN_SINGLE_CLICK && click_callback) {
-        click_callback((board_button_t)id);
+    if (click_callback && (event == BTN_SINGLE_CLICK || event == BTN_DOUBLE_CLICK)) {
+        const board_button_click_t click = event == BTN_SINGLE_CLICK ? BOARD_BUTTON_SINGLE_CLICK :
+                                                                       BOARD_BUTTON_DOUBLE_CLICK;
+        click_callback((board_button_t)id, click);
     }
 }
 

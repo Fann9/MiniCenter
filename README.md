@@ -113,9 +113,11 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 上电进入 320 × 170 横屏的奶蛙页，显示最新的温度、相对湿度和照度。温湿度保留一位小数，照度显示整数。对应传感器暂无有效数据时显示 `--`。
 
-页面按奶蛙页、温度曲线、湿度曲线、光照度曲线、天气预报、GIF 动画的顺序循环。单击 SW2（GPIO0）进入下一页，单击 SW3（GPIO34）返回上一页。曲线的横轴为最近 60 秒，纵轴根据窗口内的读数缩放，单位分别为 °C、% 和 lx。曲线每秒从传感器快照记录一点，切页时继续记录。无效或未更新的读数在曲线上留空，重启后重新积累历史。
+主页面按奶蛙页、天气预报、GIF 动画的顺序循环。在奶蛙页双击 SW3（GPIO34）进入温度曲线。曲线子页按温度、湿度、光照度循环，双击 SW2（GPIO0）返回奶蛙页。两组页面都用单击 SW2 翻下一页、单击 SW3 翻上一页。
 
-第六页左侧显示白底文字，右侧循环播放 `IMG_6881.gif` 的 128 × 122 适配版，保留全部 83 帧和每帧 100 ms 的间隔。动画等比放大并裁切以填满右栏，退出该页释放解码内存。首次烧录使用 `idf.py flash`，将动画写入 `lcd_anim` 分区。本机已有的 `sdkconfig.voice` 需要启用 `CONFIG_LV_USE_GIF`。
+曲线的横轴为最近 60 秒，纵轴根据窗口内的读数缩放，单位分别为 °C、% 和 lx。曲线每秒从传感器快照记录一点，切页时继续记录。无效或未更新的读数在曲线上留空，重启后重新积累历史。
+
+GIF 页左侧显示白底文字，右侧循环播放 `IMG_6881.gif` 的 128 × 122 适配版，保留全部 83 帧和每帧 100 ms 的间隔。动画等比放大并裁切以填满右栏，退出该页释放解码内存。首次烧录使用 `idf.py flash`，将动画写入 `lcd_anim` 分区。本机已有的 `sdkconfig.voice` 需要启用 `CONFIG_LV_USE_GIF`。
 
 [LCD 组件](components/lcd/lcd_environment.c) 使用 LVGL 9.4 绘制实时数值和曲线。奶蛙底图以小端 RGB565 嵌入固件，LCD 通过 ST7789 的 8080 并口分块刷新。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf)
 
@@ -123,7 +125,7 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 按键从 [MultiButton 1.1.1](https://github.com/0x1abin/MultiButton/tree/584881892f244a43a7c56ce005618b9d981ec10b) 移植。原理图中的 SW2 接 GPIO0，SW3 接 GPIO34。两路使用板上的 10 kΩ 上拉，按下为低电平。GPIO0 还用于自动下载和启动模式选择，正常启动时请先松开 SW2。
 
-板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。单击切页，双击和长按只输出事件日志。
+板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。单击切页，GPIO34 双击确定，GPIO0 双击返回，长按只输出事件日志。
 
 ## MX-02P 蓝牙连接
 
@@ -150,7 +152,7 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 ESP32 连上 Wi-Fi 后，在 115200 波特率的串口发送 `weather` 并按回车。首次查询先通过 SNTP 校时，再通过 HTTPS 发送签名请求。串口打印数据来源、日期、白天和夜间天气、最低和最高温度。API 拒绝请求时会输出 HTTP 状态和心知状态码。
 
-LCD 第五页显示福州天气。进入页面后，独立任务获取实时气温、天气和今天起三天的最高温及最低温。完整数据每 30 分钟刷新一次，校时后数据不完整时每分钟重试。已取得的预报按福州当地日期对应到今天、明天和后天。页眉使用 SNTP 校准的北京时间，每分钟更新 `HH:MM`。天气图标由 Noto Color Emoji 渲染，出现雾时使用云图标并标注“雾”。实时气温使用 Montserrat Bold 的数字字形。[字体授权](components/lcd/Montserrat-OFL.txt)
+LCD 天气页显示福州天气。进入页面后，独立任务获取实时气温、天气和今天起三天的最高温及最低温。完整数据每 30 分钟刷新一次，校时后数据不完整时每分钟重试。已取得的预报按福州当地日期对应到今天、明天和后天。页眉使用 SNTP 校准的北京时间，每分钟更新 `HH:MM`。天气图标由 Noto Color Emoji 渲染，出现雾时使用云图标并标注“雾”。实时气温使用 Montserrat Bold 的数字字形。[字体授权](components/lcd/Montserrat-OFL.txt)
 
 ## 离线语音和音乐
 

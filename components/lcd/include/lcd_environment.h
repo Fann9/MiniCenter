@@ -16,8 +16,15 @@ typedef struct {
 
 typedef lcd_environment_t (*lcd_read_environment_t)(void);
 
+typedef enum {
+    LCD_NAV_PREVIOUS,
+    LCD_NAV_NEXT,
+    LCD_NAV_CONFIRM,
+    LCD_NAV_BACK,
+} lcd_navigation_action_t;
+
 /* Run the dashboard and history pages in the calling task. Returns on display failure. */
 void lcd_run_environment(lcd_read_environment_t read_environment);
 
-/* Request a page turn from another task. The LCD task updates LVGL. */
-void lcd_request_page_turn(bool next);
+/* Called by the button task. The LCD task updates LVGL. */
+void lcd_request_navigation(lcd_navigation_action_t action);

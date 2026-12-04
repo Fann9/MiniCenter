@@ -413,9 +413,14 @@ static void lcd_task(void *arg)
     vTaskDelete(NULL);
 }
 
-static void turn_lcd_page(board_button_t button)
+static void navigate_lcd(board_button_t button, board_button_click_t click)
 {
-    lcd_request_page_turn(button == BOARD_BUTTON_SW2);
+    const bool forward_button = button == BOARD_BUTTON_SW2;
+    if (click == BOARD_BUTTON_DOUBLE_CLICK) {
+        lcd_request_navigation(forward_button ? LCD_NAV_BACK : LCD_NAV_CONFIRM);
+    } else {
+        lcd_request_navigation(forward_button ? LCD_NAV_NEXT : LCD_NAV_PREVIOUS);
+    }
 }
 
 void app_main(void)
@@ -459,7 +464,7 @@ void app_main(void)
     BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 6144, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
-    esp_err_t button_status = board_buttons_start(turn_lcd_page);
+    esp_err_t button_status = board_buttons_start(navigate_lcd);
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
     }
