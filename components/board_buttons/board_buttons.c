@@ -19,14 +19,15 @@ static const struct {
     gpio_num_t gpio;
     const char *name;
 } board_keys[] = {
-    {GPIO_NUM_0, "SW2"},
-    {GPIO_NUM_34, "SW3"},
+    [BOARD_BUTTON_SW2] = {GPIO_NUM_0, "SW2"},
+    [BOARD_BUTTON_SW3] = {GPIO_NUM_34, "SW3"},
 };
 
 #define BUTTON_COUNT (sizeof(board_keys) / sizeof(board_keys[0]))
 
 static Button buttons[BUTTON_COUNT];
 static esp_timer_handle_t poll_timer;
+static board_button_click_cb_t click_callback;
 
 static uint8_t read_button(uint8_t id)
 {
@@ -41,8 +42,12 @@ static void report_event(Button *button, void *user_data)
         [BTN_LONG_PRESS_START] = "long_press",
     };
     const uint8_t id = button->button_id;
+    const ButtonEvent event = button_get_event(button);
     ESP_LOGI(TAG, "%s GPIO%d %s", board_keys[id].name, board_keys[id].gpio,
-             names[button_get_event(button)]);
+             names[event]);
+    if (event == BTN_SINGLE_CLICK && click_callback) {
+        click_callback((board_button_t)id);
+    }
 }
 
 static void button_task(void *arg)
@@ -68,7 +73,7 @@ static void notify_button_task(void *arg)
     xTaskNotifyGive((TaskHandle_t)arg);
 }
 
-esp_err_t board_buttons_start(void)
+esp_err_t board_buttons_start(board_button_click_cb_t on_click)
 {
     ESP_RETURN_ON_FALSE(poll_timer == NULL, ESP_ERR_INVALID_STATE, TAG, "buttons already started");
 
@@ -82,6 +87,7 @@ esp_err_t board_buttons_start(void)
     };
     ESP_RETURN_ON_ERROR(gpio_config(&config), TAG, "configure button inputs");
 
+    click_callback = on_click;
     TaskHandle_t task;
     ESP_RETURN_ON_FALSE(xTaskCreate(button_task, "buttons", 3072, NULL, 5, &task) == pdPASS,
                         ESP_ERR_NO_MEM, TAG, "create button task");

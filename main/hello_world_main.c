@@ -16,7 +16,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "house_mqtt.h"
-#include "lcd_color_test.h"
+#include "lcd_environment.h"
 // #include "mx02p.h"
 #include "sdkconfig.h"
 #include "status_led.h"
@@ -307,10 +307,29 @@ static void sensor_task(void *arg)
     }
 }
 
+static lcd_environment_t read_lcd_environment(void)
+{
+    const sensor_sample_t sample = copy_latest_sample();
+    const bool bus_ready = sample.sequence != 0 && sample.bus_status == ESP_OK;
+    return (lcd_environment_t){
+        .sequence = sample.sequence,
+        .temperature_c = sample.aht20.temperature_c,
+        .humidity_pct = sample.aht20.relative_humidity_pct,
+        .illuminance_lx = sample.illuminance_lx,
+        .aht20_valid = bus_ready && sample.aht20_init_status == ESP_OK && sample.aht20_read_status == ESP_OK,
+        .bh1750_valid = bus_ready && sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK,
+    };
+}
+
 static void lcd_task(void *arg)
 {
-    lcd_run_color_test();
+    lcd_run_environment(read_lcd_environment);
     vTaskDelete(NULL);
+}
+
+static void turn_lcd_page(board_button_t button)
+{
+    lcd_request_page_turn(button == BOARD_BUTTON_SW2);
 }
 
 void app_main(void)
@@ -347,10 +366,10 @@ void app_main(void)
     BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
     ESP_ERROR_CHECK(sensor_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
-    BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 4096, NULL, 5, NULL);
+    BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 6144, NULL, 5, NULL);
     ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
-    esp_err_t button_status = board_buttons_start();
+    esp_err_t button_status = board_buttons_start(turn_lcd_page);
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
     }

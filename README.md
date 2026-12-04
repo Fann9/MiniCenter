@@ -5,8 +5,7 @@
 
 Reads temperature and humidity from the AHT20 and illuminance from the
 BH1750FVI-TR on one I²C bus at 3 Hz. UART0 uses 115200 baud, 8N1, to report
-Wi-Fi status and echo input lines. The LCD cycles through full-screen
-red, green, and blue.
+Wi-Fi status and echo input lines. The LCD shows the live environment readings.
 
 ## Build on another computer
 
@@ -93,8 +92,7 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 
 自动模式上电默认关闭。手动和自动开关指令只更新设备端状态。环境数据仍按原频率上报，收到 `data` 时立即回复。传感器还没有完整读数时，温度、湿度和照度发空字符串。
 
-## 全屏三色测试
-
+## LCD 奶蛙页和传感器曲线
 
 屏幕为金逸晨 T190X7-C30-01，170 × 320，30 针排线。代码按商品资料的 8 位 8080 接法和项目原理图 LCD 页配置。
 
@@ -107,17 +105,19 @@ ESP32 通过 2.4 GHz Wi-Fi 以 MQTT 3.1.1 客户端接入 Broker。App 输入房
 | RDX | 9 | 10 kΩ 上拉到 3V3 |
 | DB0～DB7 | 11～18 | GPIO23、27、25、2、12、33、5、15 |
 
-1. 编译、烧录并打开 115200 baud 串口监视器。
-2. 上电后观察 LCD 是否依次全屏显示红、绿、蓝，每色约 1 秒，三秒一轮。确认四边都填满，颜色均匀。三色循环在独立任务中运行。每帧日志使用调试级别。
-3. 仅背光亮时检查排线方向、IM1/IM2、RESX、RDX，并确认 WRX 有写脉冲。画面有边带或颜色不匹配时，先核对 DB0～DB7，再核对代码中的列偏移、RGB/BGR 和反色设置。
+本分支使用本机配置 `sdkconfig.lcd`，由 `sdkconfig.lcd.defaults` 选择 `partitions_lcd.csv`，把应用分区设为 2 MiB。首次刷入仪表盘时使用 `idf.py flash` 同时写入新分区表和固件。
 
-`main` 调用 [LCD 测试组件](components/lcd/lcd_color_test.c)。组件使用 ESP-IDF 的 i80 和 ST7789 驱动，按 8 行一块发送 RGB565。列偏移 35、行偏移 0、RGB 顺序和开启反色参考了同分辨率并口实例，实际颜色和四边覆盖需上板确认。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf) · [LILYGO 并口实例](https://github.com/Xinyuan-LilyGO/T-Display-S3/blob/main/examples/Arduino_GFXDemo/Arduino_GFXDemo.ino)
+上电进入 320 × 170 横屏的奶蛙页，显示最新的温度、相对湿度和照度。温湿度保留一位小数，照度显示整数。对应传感器暂无有效数据时显示 `--`。
+
+页面按奶蛙页、温度曲线、湿度曲线、光照度曲线的顺序循环。单击 SW2（GPIO0）进入下一页，单击 SW3（GPIO34）返回上一页。曲线的横轴为最近 60 秒，纵轴根据窗口内的读数缩放，单位分别为 °C、% 和 lx。曲线每秒从传感器快照记录一点，切页时继续记录。无效或未更新的读数在曲线上留空，重启后重新积累历史。
+
+[LCD 组件](components/lcd/lcd_environment.c) 使用 LVGL 9.4 绘制实时数值和曲线。奶蛙底图以小端 RGB565 嵌入固件，LCD 通过 ST7789 的 8080 并口分块刷新。[金逸晨模组](https://goldenmorninglcd.com/tft-display/1.9-inch-170x320-st7789p3-t190x7-c30-01/) · [Sitronix ST7789P3 手册](https://cdn.nextion.tech/wp-content/uploads/2025/12/ST7789P3_SPEC_V1.0.pdf)
 
 ## 板载按键测试
 
 按键从 [MultiButton 1.1.1](https://github.com/0x1abin/MultiButton/tree/584881892f244a43a7c56ce005618b9d981ec10b) 移植。原理图中的 SW2 接 GPIO0，SW3 接 GPIO34。两路使用板上的 10 kΩ 上拉，按下为低电平。GPIO0 还用于自动下载和启动模式选择，正常启动时请先松开 SW2。
 
-板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。这些事件仅用于串口验证。
+板载按键每 5 ms 采样一次。单击或双击在约 300 ms 的等待窗口结束后报告，持续按住约 1 秒时报告一次长按。115200 baud 串口日志包含按键编号、GPIO 和事件名，例如 `SW2 GPIO0 single_click`、`SW3 GPIO34 double_click` 或 `SW3 GPIO34 long_press`。单击切页，双击和长按只输出事件日志。
 
 ## MX-02P 蓝牙连接
 
@@ -150,7 +150,7 @@ Below is short explanation of remaining files in the project folder.
 │   ├── ble                    MX-02P connection to MiniLight
 │   ├── board_buttons          MultiButton and board GPIO inputs
 │   ├── house_mqtt             Wi-Fi, MQTT and saved broker settings
-│   ├── lcd                    ST7789 color test
+│   ├── lcd                    ST7789 and LVGL dashboard
 │   └── status_led             GPIO32 LED driver
 ├── pytest_hello_world.py      Hardware test for periodic sensor output
 ├── main
