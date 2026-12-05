@@ -18,6 +18,7 @@
 #include "house_mqtt.h"
 #include "iis_voice.h"
 #include "lcd_environment.h"
+#include "motor.h"
 // #include "mx02p.h"
 #include "sdkconfig.h"
 #include "status_led.h"
@@ -387,7 +388,7 @@ static void sensor_task(void *arg)
             sample.bh1750_read_status = bh1750_read(bh1750, &sample.illuminance_lx);
         }
         publish_sample(&sample);
-        house_mqtt_update_illuminance(sample.illuminance_lx,
+        status_led_update_illuminance(sample.illuminance_lx,
                                       sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK);
 
         // Carry fractional ticks so three sampling periods add up to one second.
@@ -420,6 +421,7 @@ static lcd_environment_t read_lcd_environment(void)
 static void lcd_task(void *arg)
 {
     lcd_run_environment(read_lcd_environment);
+    motor_request_stop();
     vTaskDelete(NULL);
 }
 
@@ -429,14 +431,30 @@ static void handle_lcd_button(board_button_t button, board_button_event_t event)
     if (event == BOARD_BUTTON_LONG_PRESS || event == BOARD_BUTTON_HOLD) {
         lcd_request_hold(forward_button, event == BOARD_BUTTON_HOLD);
     } else if (event == BOARD_BUTTON_DOUBLE_CLICK) {
-        switch (lcd_request_navigation(forward_button ? LCD_NAV_BACK : LCD_NAV_CONFIRM)) {
-        case LCD_AUDIO_MUSIC:
+        const lcd_command_t command = lcd_request_navigation(forward_button ? LCD_NAV_BACK : LCD_NAV_CONFIRM);
+        switch (command) {
+        case LCD_COMMAND_PLAY_MUSIC:
             request_music_playback();
             break;
-        case LCD_AUDIO_ANNOUNCEMENT:
+        case LCD_COMMAND_ANNOUNCE:
             request_sensor_announcement();
             break;
-        case LCD_AUDIO_NONE:
+        case LCD_COMMAND_LIGHT_ON:
+        case LCD_COMMAND_LIGHT_OFF:
+            status_led_override_manual(command == LCD_COMMAND_LIGHT_ON);
+            break;
+        case LCD_COMMAND_MOTOR_FORWARD:
+        case LCD_COMMAND_MOTOR_REVERSE: {
+            const esp_err_t err = motor_request_pulse(command == LCD_COMMAND_MOTOR_FORWARD ? MOTOR_FORWARD : MOTOR_REVERSE);
+            if (err != ESP_OK) {
+                uart_sendf("Motor pulse unavailable (%s)\r\n", esp_err_to_name(err));
+            }
+            break;
+        }
+        case LCD_COMMAND_MOTOR_STOP:
+            motor_request_stop();
+            break;
+        case LCD_COMMAND_NONE:
             break;
         }
     } else {
@@ -463,6 +481,10 @@ void app_main(void)
                                  UART_PIN_NO_CHANGE));
 
     ESP_ERROR_CHECK(status_led_init());
+    const esp_err_t motor_status = motor_start();
+    if (motor_status != ESP_OK) {
+        uart_sendf("Motor startup failed (%s)\r\n", esp_err_to_name(motor_status));
+    }
 #if 0 // MX-02P is temporarily excluded from the build.
     esp_err_t ble_status = mx02p_start();
     if (ble_status != ESP_OK) {

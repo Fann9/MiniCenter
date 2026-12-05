@@ -52,7 +52,6 @@
 #define MQTT_REPORT_INTERVAL_MS 1000
 #define MQTT_QOS 2
 #define REQUEST_MAX_BYTES 256
-#define BED_AUTO_LIGHT_THRESHOLD_LX 20.0
 
 ESP_EVENT_DEFINE_BASE(HOUSE_WIFI_RETRY_EVENT);
 enum { HOUSE_WIFI_RETRY_CONNECT };
@@ -79,13 +78,6 @@ static wifi_connection_state_t wifi_state;
 static esp_ip4_addr_t wifi_ipv4;
 static unsigned wifi_disconnect_reason;
 static esp_timer_handle_t wifi_retry_timer;
-
-static SemaphoreHandle_t light_lock;
-static bool bed_auto_light;
-static bool manual_light_on;
-static bool light_on;
-static bool illuminance_valid;
-static double latest_illuminance_lx;
 
 // MQTT events for a client run in order on its task. Disconnect discards partial data.
 static char request[REQUEST_MAX_BYTES + 1];
@@ -178,41 +170,6 @@ static bool json_string_is(const cJSON *json, const char *key, const char *value
     return cJSON_IsString(field) && strcmp(field->valuestring, value) == 0;
 }
 
-// Called under light_lock by the MQTT event handler and the sampling task.
-static void apply_light_state(void)
-{
-    if (bed_auto_light && (!illuminance_valid || latest_illuminance_lx >= BED_AUTO_LIGHT_THRESHOLD_LX)) {
-        return;
-    }
-    const bool on = bed_auto_light || manual_light_on;
-    if (on == light_on) {
-        return;
-    }
-
-    esp_err_t err = status_led_set(on);
-    if (err == ESP_OK) {
-        light_on = on;
-        // mx02p_set_lamp(on); // MX-02P is temporarily excluded from the build.
-        ESP_LOGI(TAG, "Bedroom LED %s", on ? "on" : "off");
-    } else {
-        ESP_LOGW(TAG, "Set bedroom LED: %s", esp_err_to_name(err));
-    }
-}
-
-void house_mqtt_update_illuminance(double illuminance_lx, bool valid)
-{
-    if (!light_lock) {
-        return;
-    }
-    xSemaphoreTake(light_lock, portMAX_DELAY);
-    illuminance_valid = valid && isfinite(illuminance_lx);
-    latest_illuminance_lx = illuminance_lx;
-    if (bed_auto_light) {
-        apply_light_state();
-    }
-    xSemaphoreGive(light_lock);
-}
-
 static void apply_bedroom_switch(const cJSON *json)
 {
     const bool on = json_string_is(json, "switch", "on");
@@ -224,14 +181,11 @@ static void apply_bedroom_switch(const cJSON *json)
         return;
     }
 
-    xSemaphoreTake(light_lock, portMAX_DELAY);
     if (auto_switch) {
-        bed_auto_light = on;
+        status_led_set_automatic(on);
     } else {
-        manual_light_on = on;
+        status_led_set_manual(on);
     }
-    apply_light_state();
-    xSemaphoreGive(light_lock);
 }
 
 static void handle_request(esp_mqtt_client_handle_t mqtt, int length)
@@ -511,10 +465,6 @@ esp_err_t house_mqtt_set_broker_ip(const char *ip)
 
 esp_err_t house_mqtt_start(house_mqtt_read_sample_t read_sample)
 {
-    light_lock = xSemaphoreCreateMutex();
-    if (!light_lock) {
-        return ESP_ERR_NO_MEM;
-    }
     ESP_RETURN_ON_ERROR(nvs_flash_init(), TAG, "initialize NVS");
     ESP_RETURN_ON_ERROR(nvs_open("house_mqtt", NVS_READWRITE, &settings), TAG, "open MQTT settings");
     broker_lock = xSemaphoreCreateMutex();

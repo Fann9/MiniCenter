@@ -2,6 +2,7 @@
 
 #include "lcd_environment.h"
 #include "lcd_animation_page.h"
+#include "lcd_control_page.h"
 #include "lcd_playback_page.h"
 #include "lcd_volume_page.h"
 #include "lcd_weather_page.h"
@@ -63,16 +64,21 @@ enum {
     SPLASH_PAGE,
     DASHBOARD_PAGE,
     WEATHER_PAGE,
+    CONTROL_PAGE,
     ANIMATION_PAGE,
     FIRST_TREND_PAGE,
     VOLUME_PAGE = FIRST_TREND_PAGE + TREND_COUNT,
     PLAYBACK_PAGE,
+    LIGHT_PAGE,
+    MOTOR_PAGE,
     PAGE_COUNT,
 };
 
 static const char *const TAG = "lcd_environment";
 static atomic_int requested_page = SPLASH_PAGE;
 static atomic_int requested_audio_option = LCD_AUDIO_OPTION_MUSIC;
+static atomic_int requested_control_option[LCD_CONTROL_VIEW_COUNT];
+static atomic_bool controls_ready;
 extern const uint8_t startup_logo_start[] asm("_binary_startup_logo_rgb565_start");
 extern const uint8_t startup_logo_end[] asm("_binary_startup_logo_rgb565_end");
 extern const uint8_t dashboard_start[] asm("_binary_dashboard_rgb565_start");
@@ -144,15 +150,39 @@ typedef struct {
     uint32_t last_sequence;
 } history_t;
 
-lcd_audio_request_t lcd_request_navigation(lcd_navigation_action_t action)
+static lcd_control_view_t get_control_view(int page)
+{
+    switch (page) {
+    case CONTROL_PAGE:
+        return LCD_CONTROL_OVERVIEW;
+    case LIGHT_PAGE:
+        return LCD_CONTROL_LIGHT;
+    case MOTOR_PAGE:
+        return LCD_CONTROL_MOTOR;
+    default:
+        return LCD_CONTROL_VIEW_COUNT;
+    }
+}
+
+static void move_control_option(lcd_control_view_t view, int step)
+{
+    const int count = lcd_control_option_count(view);
+    const int option = atomic_load_explicit(&requested_control_option[view], memory_order_relaxed);
+    atomic_store_explicit(&requested_control_option[view], (option + step + count) % count,
+                          memory_order_relaxed);
+}
+
+lcd_command_t lcd_request_navigation(lcd_navigation_action_t action)
 {
     const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
     if (page == SPLASH_PAGE) {
         atomic_store_explicit(&requested_page, WEATHER_PAGE, memory_order_relaxed);
-        return LCD_AUDIO_NONE;
+        return LCD_COMMAND_NONE;
     }
     int target = page;
+    lcd_command_t command = LCD_COMMAND_NONE;
     const bool in_audio_pages = page == VOLUME_PAGE || page == PLAYBACK_PAGE;
+    const lcd_control_view_t view = get_control_view(page);
     switch (action) {
     case LCD_NAV_PREVIOUS:
     case LCD_NAV_NEXT: {
@@ -161,7 +191,11 @@ lcd_audio_request_t lcd_request_navigation(lcd_navigation_action_t action)
             break;
         }
         const int step = action == LCD_NAV_NEXT ? 1 : -1;
-        const bool in_trends = page >= FIRST_TREND_PAGE;
+        if (view == LCD_CONTROL_LIGHT || view == LCD_CONTROL_MOTOR) {
+            move_control_option(view, step);
+            break;
+        }
+        const bool in_trends = page >= FIRST_TREND_PAGE && page < VOLUME_PAGE;
         const int first = in_trends ? FIRST_TREND_PAGE : DASHBOARD_PAGE;
         const int count = in_trends ? TREND_COUNT : FIRST_TREND_PAGE - DASHBOARD_PAGE;
         target = first + (page - first + count + step) % count;
@@ -175,15 +209,40 @@ lcd_audio_request_t lcd_request_navigation(lcd_navigation_action_t action)
         } else if (page == PLAYBACK_PAGE) {
             const int option = atomic_load_explicit(&requested_audio_option, memory_order_relaxed);
             return option % LCD_AUDIO_OPTION_COUNT == LCD_AUDIO_OPTION_MUSIC
-                   ? LCD_AUDIO_MUSIC : LCD_AUDIO_ANNOUNCEMENT;
+                   ? LCD_COMMAND_PLAY_MUSIC : LCD_COMMAND_ANNOUNCE;
+        } else if (view != LCD_CONTROL_VIEW_COUNT && atomic_load(&controls_ready)) {
+            const int option = atomic_load_explicit(&requested_control_option[view], memory_order_relaxed);
+            if (view == LCD_CONTROL_OVERVIEW) {
+                target = option == LCD_CONTROL_ITEM_LIGHT ? LIGHT_PAGE : MOTOR_PAGE;
+                if (target == MOTOR_PAGE) {
+                    atomic_store_explicit(&requested_control_option[LCD_CONTROL_MOTOR], LCD_MOTOR_ITEM_STOP,
+                                          memory_order_relaxed);
+                }
+            } else if (view == LCD_CONTROL_LIGHT) {
+                command = option == LCD_LIGHT_ITEM_ON ? LCD_COMMAND_LIGHT_ON : LCD_COMMAND_LIGHT_OFF;
+            } else {
+                static const lcd_command_t motor_commands[] = {
+                    [LCD_MOTOR_ITEM_STOP] = LCD_COMMAND_MOTOR_STOP,
+                    [LCD_MOTOR_ITEM_FORWARD] = LCD_COMMAND_MOTOR_FORWARD,
+                    [LCD_MOTOR_ITEM_REVERSE] = LCD_COMMAND_MOTOR_REVERSE,
+                };
+                command = motor_commands[option];
+            }
         }
         break;
     case LCD_NAV_BACK:
-        target = in_audio_pages ? ANIMATION_PAGE : DASHBOARD_PAGE;
+        if (page == LIGHT_PAGE || page == MOTOR_PAGE) {
+            target = CONTROL_PAGE;
+            if (page == MOTOR_PAGE) {
+                command = LCD_COMMAND_MOTOR_STOP;
+            }
+        } else {
+            target = in_audio_pages ? ANIMATION_PAGE : DASHBOARD_PAGE;
+        }
         break;
     }
     atomic_store_explicit(&requested_page, target, memory_order_relaxed);
-    return LCD_AUDIO_NONE;
+    return command;
 }
 
 void lcd_request_hold(bool forward, bool repeat)
@@ -191,6 +250,8 @@ void lcd_request_hold(bool forward, bool repeat)
     const int page = atomic_load_explicit(&requested_page, memory_order_relaxed);
     if (page == VOLUME_PAGE) {
         iis_audio_step_volume(forward);
+    } else if (page == CONTROL_PAGE && !repeat) {
+        move_control_option(LCD_CONTROL_OVERVIEW, forward ? 1 : -1);
     } else if (page == PLAYBACK_PAGE && !repeat) {
         const int option = atomic_load_explicit(&requested_audio_option, memory_order_relaxed);
         const int step = forward ? 1 : -1;
@@ -446,9 +507,12 @@ static int show_requested_page(lv_obj_t *const pages[], int current_page)
         [SPLASH_PAGE] = "开屏",
         [DASHBOARD_PAGE] = "奶蛙",
         [WEATHER_PAGE] = "天气预报",
+        [CONTROL_PAGE] = "控制",
         [ANIMATION_PAGE] = "GIF",
         [VOLUME_PAGE] = "音量",
         [PLAYBACK_PAGE] = "播放选择",
+        [LIGHT_PAGE] = "灯光",
+        [MOTOR_PAGE] = "电机",
     };
     const char *name = page_names[page];
     if (page >= FIRST_TREND_PAGE && page < VOLUME_PAGE) {
@@ -553,12 +617,19 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     pages[PLAYBACK_PAGE] = lcd_playback_page_create(
         &playback_roller, atomic_load_explicit(&requested_audio_option, memory_order_relaxed));
     ESP_GOTO_ON_FALSE(pages[PLAYBACK_PAGE], ESP_ERR_NO_MEM, done, TAG, "create playback page");
+    lcd_control_page_t control_pages[LCD_CONTROL_VIEW_COUNT];
+    pages[CONTROL_PAGE] = lcd_control_page_create(&control_pages[LCD_CONTROL_OVERVIEW], LCD_CONTROL_OVERVIEW);
+    pages[LIGHT_PAGE] = lcd_control_page_create(&control_pages[LCD_CONTROL_LIGHT], LCD_CONTROL_LIGHT);
+    pages[MOTOR_PAGE] = lcd_control_page_create(&control_pages[LCD_CONTROL_MOTOR], LCD_CONTROL_MOTOR);
+    ESP_GOTO_ON_FALSE(pages[CONTROL_PAGE] && pages[LIGHT_PAGE] && pages[MOTOR_PAGE],
+                      ESP_ERR_NO_MEM, done, TAG, "create device controls");
     environment_timer = lv_timer_create(refresh_environment, ENV_REFRESH_MS, &dashboard);
     ESP_GOTO_ON_FALSE(environment_timer, ESP_ERR_NO_MEM, done, TAG, "create environment timer");
     history.last_tick = lv_tick_get();
     history_timer = lv_timer_create(record_history, HISTORY_INTERVAL_MS, &history);
     ESP_GOTO_ON_FALSE(history_timer, ESP_ERR_NO_MEM, done, TAG, "create history timer");
     refresh_environment(environment_timer);
+    atomic_store(&controls_ready, true);
 
     int current_page = SPLASH_PAGE;
     uint32_t last_weather_tick = 0;
@@ -583,6 +654,11 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
             lcd_playback_page_select(playback_roller,
                                      atomic_load_explicit(&requested_audio_option, memory_order_relaxed));
         }
+        const lcd_control_view_t view = get_control_view(next_page);
+        if (view != LCD_CONTROL_VIEW_COUNT) {
+            lcd_control_page_update(&control_pages[view],
+                                    atomic_load_explicit(&requested_control_option[view], memory_order_relaxed));
+        }
         current_page = next_page;
         lv_timer_handler();
         vTaskDelay(pdMS_TO_TICKS(10) + 1);
@@ -590,6 +666,7 @@ void lcd_run_environment(lcd_read_environment_t read_environment)
     ret = transfer.status;
 
 done:
+    atomic_store(&controls_ready, false);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "LCD dashboard stopped: %s", esp_err_to_name(ret));
     }
