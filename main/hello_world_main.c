@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "iis_voice.h"
+#include "lcd_lyrics.h"
 #include "sdkconfig.h"
 #include "status_led.h"
 
@@ -155,6 +156,15 @@ static void request_sensor_announcement(void)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    static const char metadata_command[] = "bt metadata";
+    if (length == sizeof(metadata_command) - 1 && memcmp(line, metadata_command, length) == 0) {
+        const esp_err_t err = bt_speaker_request_metadata();
+        if (err != ESP_OK) {
+            uart_sendf("Track metadata unavailable (%s)\r\n", esp_err_to_name(err));
+        }
+        return true;
+    }
+
     static const char audio_status_command[] = "bt status";
     if (length == sizeof(audio_status_command) - 1 && memcmp(line, audio_status_command, length) == 0) {
         const iis_bt_audio_status_t status = iis_audio_get_bt_status();
@@ -352,5 +362,8 @@ void app_main(void)
     esp_err_t button_status = board_buttons_start(handle_audio_button);
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
+    }
+    if (xTaskCreatePinnedToCore(lcd_lyrics_task, "lyrics_lcd", 4096, NULL, 4, NULL, 1) != pdPASS) {
+        uart_sendf("Lyrics display task startup failed\r\n");
     }
 }

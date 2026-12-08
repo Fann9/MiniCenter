@@ -3,6 +3,7 @@
 #include "bt_speaker.h"
 
 #include <stdatomic.h>
+#include <string.h>
 
 #include "esp_a2dp_api.h"
 #include "esp_a2dp_legacy_api.h"
@@ -12,6 +13,8 @@
 #include "esp_check.h"
 #include "esp_gap_bt_api.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "iis_voice.h"
 #include "nvs_flash.h"
 
@@ -23,6 +26,96 @@ static unsigned sample_rate;
 static unsigned channels;
 static bool streaming;
 static atomic_bool volume_notification_pending;
+static atomic_bool metadata_connected;
+static atomic_uint metadata_label;
+static atomic_bool metadata_log_requested;
+static portMUX_TYPE playback_lock = portMUX_INITIALIZER_UNLOCKED;
+static bt_speaker_playback_t playback;
+
+static esp_err_t request_metadata(uint8_t attributes)
+{
+    if (!atomic_load(&metadata_connected)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const uint8_t label = atomic_fetch_add(&metadata_label, 1) % 16;
+    return esp_avrc_ct_send_metadata_cmd(label, attributes);
+}
+
+esp_err_t bt_speaker_request_metadata(void)
+{
+    atomic_store(&metadata_log_requested, true);
+    const esp_err_t err = request_metadata(ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST | ESP_AVRC_MD_ATTR_ALBUM);
+    if (err != ESP_OK) {
+        atomic_store(&metadata_log_requested, false);
+    }
+    return err;
+}
+
+esp_err_t bt_speaker_request_title(void)
+{
+    return request_metadata(ESP_AVRC_MD_ATTR_TITLE);
+}
+
+bt_speaker_playback_t bt_speaker_get_playback(void)
+{
+    taskENTER_CRITICAL(&playback_lock);
+    const bt_speaker_playback_t result = playback;
+    taskEXIT_CRITICAL(&playback_lock);
+    return result;
+}
+
+static bool store_title(const uint8_t *source, size_t length)
+{
+    char title[BT_SPEAKER_TEXT_BYTES];
+    size_t copied = length < sizeof(title) ? length : sizeof(title) - 1;
+    if (copied < length) {
+        while (copied && (source[copied] & 0xc0) == 0x80) {
+            --copied;
+        }
+    }
+    memcpy(title, source, copied);
+    title[copied] = '\0';
+
+    taskENTER_CRITICAL(&playback_lock);
+    const bool changed = strcmp(playback.text, title) != 0;
+    if (changed) {
+        memcpy(playback.text, title, copied + 1);
+    }
+    taskEXIT_CRITICAL(&playback_lock);
+    return changed;
+}
+
+static void on_metadata_event(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param)
+{
+    switch (event) {
+    case ESP_AVRC_CT_CONNECTION_STATE_EVT:
+        atomic_store(&metadata_connected, param->conn_stat.connected);
+        if (param->conn_stat.connected) {
+            ESP_LOGI(TAG, "AVRCP track metadata connected");
+            bt_speaker_request_metadata();
+        } else {
+            atomic_store(&metadata_log_requested, false);
+        }
+        break;
+    case ESP_AVRC_CT_METADATA_RSP_EVT:
+        if (param->meta_rsp.attr_text && param->meta_rsp.attr_length >= 0) {
+            bool report = true;
+            if (param->meta_rsp.attr_id == ESP_AVRC_MD_ATTR_TITLE) {
+                const bool requested = atomic_exchange(&metadata_log_requested, false);
+                report = store_title(param->meta_rsp.attr_text, param->meta_rsp.attr_length) || requested;
+            }
+            if (report) {
+                const int length = param->meta_rsp.attr_length < BT_SPEAKER_TEXT_BYTES
+                                   ? param->meta_rsp.attr_length : BT_SPEAKER_TEXT_BYTES - 1;
+                ESP_LOGI(TAG, "Track metadata %u: %.*s", param->meta_rsp.attr_id, length,
+                         (const char *)param->meta_rsp.attr_text);
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
 
 static esp_err_t send_volume_notification(esp_avrc_rn_rsp_t response, int percent)
 {
@@ -137,9 +230,15 @@ static void on_audio_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
         break;
     case ESP_A2D_CONNECTION_STATE_EVT:
         if (param->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+            taskENTER_CRITICAL(&playback_lock);
+            playback.connected = true;
+            taskEXIT_CRITICAL(&playback_lock);
             set_discoverable(false);
             ESP_LOGI(TAG, "Bluetooth audio connected");
         } else if (param->conn_stat.state == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+            taskENTER_CRITICAL(&playback_lock);
+            playback = (bt_speaker_playback_t){0};
+            taskEXIT_CRITICAL(&playback_lock);
             streaming = false;
             sample_rate = 0;
             update_stream();
@@ -161,6 +260,9 @@ static void on_audio_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
     }
     case ESP_A2D_AUDIO_STATE_EVT:
         streaming = param->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED;
+        taskENTER_CRITICAL(&playback_lock);
+        playback.playing = streaming;
+        taskEXIT_CRITICAL(&playback_lock);
         update_stream();
         ESP_LOGI(TAG, "Bluetooth playback %s", streaming ? "started" : "paused");
         break;
@@ -202,13 +304,17 @@ esp_err_t bt_speaker_start(void)
     esp_avrc_rn_evt_cap_mask_t notifications = {0};
     esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &notifications, ESP_AVRC_RN_VOLUME_CHANGE);
     ESP_GOTO_ON_ERROR(esp_avrc_tg_set_rn_evt_cap(&notifications), avrc_enabled, TAG, "enable AVRCP volume control");
-    ESP_GOTO_ON_ERROR(esp_a2d_register_callback(on_audio_event), avrc_enabled, TAG, "register A2DP events");
-    ESP_GOTO_ON_ERROR(esp_a2d_sink_init(), avrc_enabled, TAG, "start A2DP sink");
+    ESP_GOTO_ON_ERROR(esp_avrc_ct_register_callback(on_metadata_event), avrc_enabled, TAG, "register track metadata events");
+    ESP_GOTO_ON_ERROR(esp_avrc_ct_init(), avrc_enabled, TAG, "start AVRCP controller");
+    ESP_GOTO_ON_ERROR(esp_a2d_register_callback(on_audio_event), controller_profile_enabled, TAG, "register A2DP events");
+    ESP_GOTO_ON_ERROR(esp_a2d_sink_init(), controller_profile_enabled, TAG, "start A2DP sink");
     ESP_GOTO_ON_ERROR(esp_a2d_sink_register_data_callback(on_decoded_pcm), a2dp_enabled, TAG, "register decoded PCM");
     return ESP_OK;
 
 a2dp_enabled:
     esp_a2d_sink_deinit();
+controller_profile_enabled:
+    esp_avrc_ct_deinit();
 avrc_enabled:
     esp_avrc_tg_deinit();
 host_enabled:

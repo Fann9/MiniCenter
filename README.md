@@ -70,9 +70,16 @@ I2S1 的 GPIO14 是 BCLK，GPIO13 是 LRCLK，GPIO19 是音频数据。MAX98357A
 | --- | --- |
 | `volume <0-100>` | 调节音量 |
 | `bt status` | 查看采样率、当前音量、接收的 PCM 字节数和送入 I2S 的帧数 |
+| `bt metadata` | 查询手机当前发送的标题、歌手和专辑 |
 | `speak` | 蓝牙暂停时播报环境数据 |
 
 播放开始前最多预缓冲 35 ms。这版固件只启用经典蓝牙的无线链路。
+
+## LCD 歌词
+
+320 × 170 横屏上电显示「等待蓝牙连接」。在 iPhone 的网易云音乐设置中开启「锁屏歌词」后播放，屏幕显示 AVRCP 标题字段。网易云发送逐句歌词时，屏幕随其更新。播放中每 700 ms 查询一次标题，只有文字变化时才重绘。
+
+屏幕字库包含 GB2312 汉字、拉丁字符和日文假名，采用 Noto Sans CJK SC。字体授权见 [Noto Sans CJK OFL](components/lcd_lyrics/NotoSansCJK-OFL.txt)。
 
 ## 离线语音
 
