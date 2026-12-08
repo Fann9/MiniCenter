@@ -16,11 +16,9 @@
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "house_mqtt.h"
 #include "iis_voice.h"
 #include "sdkconfig.h"
 #include "status_led.h"
-#include "weather.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 115200
@@ -69,20 +67,6 @@ static bool sample_is_complete(const sensor_sample_t *sample)
     return sample->sequence != 0 && sample->bus_status == ESP_OK &&
            sample->aht20_init_status == ESP_OK && sample->aht20_read_status == ESP_OK &&
            sample->bh1750_init_status == ESP_OK && sample->bh1750_read_status == ESP_OK;
-}
-
-static bool read_mqtt_sample(house_mqtt_sample_t *reading)
-{
-    const sensor_sample_t sample = copy_latest_sample();
-    if (!sample_is_complete(&sample)) {
-        return false;
-    }
-    *reading = (house_mqtt_sample_t){
-        .temperature_c = sample.aht20.temperature_c,
-        .humidity_pct = sample.aht20.relative_humidity_pct,
-        .illuminance_lx = sample.illuminance_lx,
-    };
-    return true;
 }
 
 static void __attribute__((format(printf, 1, 2))) uart_sendf(const char *format, ...)
@@ -171,23 +155,12 @@ static void request_sensor_announcement(void)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
-    static const char weather_command[] = "weather";
-    if (length == sizeof(weather_command) - 1 && memcmp(line, weather_command, length) == 0) {
-        const esp_err_t err = weather_request();
-        switch (err) {
-        case ESP_OK:
-            uart_sendf("Weather request accepted\r\n");
-            break;
-        case ESP_ERR_NOT_FOUND:
-            uart_sendf("Set weather API keys in weather_local_config.h\r\n");
-            break;
-        case ESP_ERR_INVALID_STATE:
-            uart_sendf("Weather request already running\r\n");
-            break;
-        default:
-            uart_sendf("Weather unavailable (%s)\r\n", esp_err_to_name(err));
-            break;
-        }
+    static const char audio_status_command[] = "bt status";
+    if (length == sizeof(audio_status_command) - 1 && memcmp(line, audio_status_command, length) == 0) {
+        const iis_bt_audio_status_t status = iis_audio_get_bt_status();
+        uart_sendf("BT audio: %u Hz, %u ch, volume %d%%; PCM %u bytes, I2S %u frames, %u dropped\r\n",
+                   status.sample_rate, status.channels, iis_audio_get_volume(), status.pcm_bytes,
+                   status.frames_written, status.packets_dropped);
         return true;
     }
 
@@ -196,6 +169,7 @@ static bool handle_serial_command(const uint8_t *line, size_t length)
     if (length >= volume_length && memcmp(line, volume_command, volume_length) == 0 &&
         (length == volume_length || line[volume_length] == ' ')) {
         const size_t value_start = volume_length + 1;
+        const int previous = iis_audio_get_volume();
         int percent = 0;
         size_t i = value_start;
         for (; i < length; ++i) {
@@ -208,6 +182,9 @@ static bool handle_serial_command(const uint8_t *line, size_t length)
         if (length <= value_start || i != length || iis_audio_set_volume(percent) != ESP_OK) {
             uart_sendf("Usage: volume <0-100>\r\n");
         } else {
+            if (percent != previous) {
+                bt_speaker_notify_volume_changed();
+            }
             uart_sendf("Volume set to %d%%\r\n", percent);
         }
         return true;
@@ -219,53 +196,7 @@ static bool handle_serial_command(const uint8_t *line, size_t length)
         return true;
     }
 
-    static const char wifi_command[] = "wifi status";
-    if (length == sizeof(wifi_command) - 1 && memcmp(line, wifi_command, length) == 0) {
-        char status[96];
-        esp_err_t err = house_mqtt_get_wifi_status(status, sizeof(status));
-        if (err == ESP_OK) {
-            uart_sendf("%s\r\n", status);
-        } else {
-            uart_sendf("Wi-Fi status unavailable (%s)\r\n", esp_err_to_name(err));
-        }
-        return true;
-    }
-
-    static const char command[] = "mqtt ip";
-    const size_t command_length = sizeof(command) - 1;
-    if (length < command_length || memcmp(line, command, command_length) != 0 ||
-        (length > command_length && line[command_length] != ' ')) {
-        return false;
-    }
-
-    char ip[HOUSE_MQTT_IP_SIZE];
-    if (length == command_length) {
-        esp_err_t err = house_mqtt_get_broker_ip(ip);
-        if (err == ESP_OK) {
-            uart_sendf("MQTT broker IP: %s\r\n", ip);
-        } else {
-            uart_sendf("MQTT broker IP unavailable (%s)\r\n", esp_err_to_name(err));
-        }
-        return true;
-    }
-
-    const uint8_t *value = line + command_length + 1;
-    const size_t value_length = length - command_length - 1;
-    if (value_length == 0 || value_length >= sizeof(ip) || memchr(value, '\0', value_length)) {
-        uart_sendf("Usage: mqtt ip <IPv4>\r\n");
-        return true;
-    }
-    memcpy(ip, value, value_length);
-    ip[value_length] = '\0';
-    esp_err_t err = house_mqtt_set_broker_ip(ip);
-    if (err == ESP_OK) {
-        uart_sendf("MQTT broker IP saved: %s\r\n", ip);
-    } else if (err == ESP_ERR_INVALID_ARG) {
-        uart_sendf("Usage: mqtt ip <IPv4>\r\n");
-    } else {
-        uart_sendf("MQTT broker IP save failed (%s)\r\n", esp_err_to_name(err));
-    }
-    return true;
+    return false;
 }
 
 static void uart_task(void *arg)
@@ -360,8 +291,6 @@ static void sensor_task(void *arg)
             sample.bh1750_read_status = bh1750_read(bh1750, &sample.illuminance_lx);
         }
         publish_sample(&sample);
-        status_led_update_illuminance(sample.illuminance_lx,
-                                      sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK);
 
         // Carry fractional ticks so three sampling periods add up to one second.
         TickType_t period = configTICK_RATE_HZ / SENSOR_SAMPLE_RATE_HZ;
@@ -379,7 +308,11 @@ static void sensor_task(void *arg)
 static void handle_audio_button(board_button_t button, board_button_event_t event)
 {
     if (event == BOARD_BUTTON_LONG_PRESS || event == BOARD_BUTTON_HOLD) {
+        const int previous = iis_audio_get_volume();
         iis_audio_step_volume(button == BOARD_BUTTON_SW2);
+        if (iis_audio_get_volume() != previous) {
+            bt_speaker_notify_volume_changed();
+        }
     }
 }
 
@@ -410,10 +343,6 @@ void app_main(void)
         }
     } else {
         uart_sendf("Audio startup failed (%s)\r\n", esp_err_to_name(audio_status));
-    }
-    const esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
-    if (mqtt_status != ESP_OK) {
-        uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
     }
     BaseType_t uart_task_result = xTaskCreate(uart_task, "serial", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);

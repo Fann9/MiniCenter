@@ -24,6 +24,8 @@
 #define PHRASE_GAP_MS 200
 #define I2S_WRITE_TIMEOUT_MS 100
 #define BT_BUFFER_BYTES (16 * 1024)
+#define BT_PREFILL_PACKETS 3
+#define BT_PREFILL_WAIT_MS 35
 
 typedef struct {
     int16_t left;
@@ -55,6 +57,9 @@ static bool voice_available;
 static portMUX_TYPE bt_lock = portMUX_INITIALIZER_UNLOCKED;
 static bt_stream_t bt_stream;
 static atomic_int volume_percent = 25;
+static atomic_uint bt_pcm_bytes;
+static atomic_uint bt_frames_written;
+static atomic_uint bt_packets_dropped;
 
 static bt_stream_t read_bt_stream(void)
 {
@@ -62,6 +67,18 @@ static bt_stream_t read_bt_stream(void)
     const bt_stream_t stream = bt_stream;
     taskEXIT_CRITICAL(&bt_lock);
     return stream;
+}
+
+iis_bt_audio_status_t iis_audio_get_bt_status(void)
+{
+    const bt_stream_t stream = read_bt_stream();
+    return (iis_bt_audio_status_t){
+        .sample_rate = stream.rate,
+        .channels = stream.channels,
+        .pcm_bytes = atomic_load_explicit(&bt_pcm_bytes, memory_order_relaxed),
+        .frames_written = atomic_load_explicit(&bt_frames_written, memory_order_relaxed),
+        .packets_dropped = atomic_load_explicit(&bt_packets_dropped, memory_order_relaxed),
+    };
 }
 
 void iis_audio_set_bt_stream(unsigned sample_rate, unsigned channels)
@@ -81,13 +98,19 @@ void iis_audio_set_bt_stream(unsigned sample_rate, unsigned channels)
 
 void iis_audio_submit_bt_pcm(const uint8_t *data, size_t size)
 {
+    if (!size) {
+        return;
+    }
+    atomic_fetch_add_explicit(&bt_pcm_bytes, size, memory_order_relaxed);
     const bt_stream_t stream = read_bt_stream();
     if (!stream.rate || (stream.channels != 1 && stream.channels != 2)) {
+        atomic_fetch_add_explicit(&bt_packets_dropped, 1, memory_order_relaxed);
         return;
     }
     const size_t frame_size = stream.channels * sizeof(int16_t);
     size -= size % frame_size;
     if (!size || size > xRingbufferGetMaxItemSize(bt_buffer) - sizeof(bt_packet_t)) {
+        atomic_fetch_add_explicit(&bt_packets_dropped, 1, memory_order_relaxed);
         return;
     }
     void *item;
@@ -97,6 +120,8 @@ void iis_audio_submit_bt_pcm(const uint8_t *data, size_t size)
         memcpy(packet->pcm, data, size);
         xRingbufferSendComplete(bt_buffer, packet);
         xTaskNotifyGive(audio_worker);
+    } else {
+        atomic_fetch_add_explicit(&bt_packets_dropped, 1, memory_order_relaxed);
     }
 }
 
@@ -275,6 +300,7 @@ static esp_err_t play_bt_packet(audio_output_t *output, const bt_packet_t *packe
             frames[i] = (pcm_frame_t){.left = mixed, .right = mixed};
         }
         ESP_RETURN_ON_ERROR(write_frames(output->tx, frames, count), TAG, "play Bluetooth audio");
+        atomic_fetch_add_explicit(&bt_frames_written, count, memory_order_relaxed);
         remaining -= count;
     }
     return ESP_OK;
@@ -283,13 +309,38 @@ static esp_err_t play_bt_packet(audio_output_t *output, const bt_packet_t *packe
 static void audio_task(void *arg)
 {
     audio_output_t output = {.tx = arg, .rate = VOICE_RATE_HZ, .enabled = true};
+    uint32_t logged_generation = 0;
+    uint32_t playback_generation = 0;
+    TickType_t prefill_start = 0;
+    bool prefilling = false;
     while (true) {
+        const bt_stream_t stream = read_bt_stream();
+        if (stream.generation != playback_generation) {
+            playback_generation = stream.generation;
+            prefilling = stream.rate != 0;
+            prefill_start = xTaskGetTickCount();
+        }
+        if (prefilling) {
+            UBaseType_t packets_ready;
+            vRingbufferGetInfo(bt_buffer, NULL, NULL, NULL, NULL, &packets_ready);
+            const TickType_t elapsed = xTaskGetTickCount() - prefill_start;
+            const TickType_t limit = pdMS_TO_TICKS(BT_PREFILL_WAIT_MS);
+            if (packets_ready < BT_PREFILL_PACKETS && elapsed < limit) {
+                ulTaskNotifyTake(pdTRUE, limit - elapsed);
+                continue;
+            }
+            prefilling = false;
+        }
         size_t size;
         bt_packet_t *packet = xRingbufferReceive(bt_buffer, &size, 0);
-        const bt_stream_t stream = read_bt_stream();
         if (packet) {
             if (stream.rate && packet->generation == stream.generation) {
-                play_bt_packet(&output, packet, size, &stream);
+                const unsigned before = atomic_load_explicit(&bt_frames_written, memory_order_relaxed);
+                if (play_bt_packet(&output, packet, size, &stream) == ESP_OK && logged_generation != stream.generation &&
+                    before != atomic_load_explicit(&bt_frames_written, memory_order_relaxed)) {
+                    logged_generation = stream.generation;
+                    ESP_LOGI(TAG, "Bluetooth PCM reached I2S1 at %u Hz, volume %d%%", stream.rate, iis_audio_get_volume());
+                }
             }
             vRingbufferReturnItem(bt_buffer, packet);
             continue;

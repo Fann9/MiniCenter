@@ -2,8 +2,11 @@
 
 #include "bt_speaker.h"
 
+#include <stdatomic.h>
+
 #include "esp_a2dp_api.h"
 #include "esp_a2dp_legacy_api.h"
+#include "esp_avrc_api.h"
 #include "esp_bt.h"
 #include "esp_bt_main.h"
 #include "esp_check.h"
@@ -12,11 +15,64 @@
 #include "iis_voice.h"
 #include "nvs_flash.h"
 
+#define AVRCP_VOLUME_MAX 127
+
 static const char *const TAG = "bt_speaker";
 static const char *const DEVICE_NAME = "MiniCenter Speaker";
 static unsigned sample_rate;
 static unsigned channels;
 static bool streaming;
+static atomic_bool volume_notification_pending;
+
+static esp_err_t send_volume_notification(esp_avrc_rn_rsp_t response, int percent)
+{
+    esp_avrc_rn_param_t value = {
+        .volume = (percent * AVRCP_VOLUME_MAX + IIS_AUDIO_VOLUME_MAX / 2) / IIS_AUDIO_VOLUME_MAX,
+    };
+    return esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, response, &value);
+}
+
+void bt_speaker_notify_volume_changed(void)
+{
+    if (atomic_exchange(&volume_notification_pending, false)) {
+        const esp_err_t err = send_volume_notification(ESP_AVRC_RN_RSP_CHANGED, iis_audio_get_volume());
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Report AVRCP volume change: %s", esp_err_to_name(err));
+        }
+    }
+}
+
+static void on_avrc_event(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param)
+{
+    switch (event) {
+    case ESP_AVRC_TG_CONNECTION_STATE_EVT:
+        if (param->conn_stat.connected) {
+            ESP_LOGI(TAG, "AVRCP phone volume connected");
+        } else {
+            atomic_store(&volume_notification_pending, false);
+        }
+        break;
+    case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT: {
+        const int percent = (param->set_abs_vol.volume * IIS_AUDIO_VOLUME_MAX + AVRCP_VOLUME_MAX / 2) / AVRCP_VOLUME_MAX;
+        if (iis_audio_set_volume(percent) == ESP_OK) {
+            ESP_LOGI(TAG, "Phone set board volume to %d%%", percent);
+        }
+        break;
+    }
+    case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
+        if (param->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+            const int percent = iis_audio_get_volume();
+            const esp_err_t err = send_volume_notification(ESP_AVRC_RN_RSP_INTERIM, percent);
+            atomic_store(&volume_notification_pending, err == ESP_OK);
+            if (err == ESP_OK && percent != iis_audio_get_volume()) {
+                bt_speaker_notify_volume_changed();
+            }
+        }
+        break;
+    default:
+        break;
+    }
+}
 
 static void set_discoverable(bool enabled)
 {
@@ -141,11 +197,20 @@ esp_err_t bt_speaker_start(void)
         .service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO,
     };
     ESP_GOTO_ON_ERROR(esp_bt_gap_set_cod(device_class, ESP_BT_SET_COD_ALL), host_enabled, TAG, "set speaker device class");
-    ESP_GOTO_ON_ERROR(esp_a2d_register_callback(on_audio_event), host_enabled, TAG, "register A2DP events");
-    ESP_GOTO_ON_ERROR(esp_a2d_sink_register_data_callback(on_decoded_pcm), host_enabled, TAG, "register decoded PCM");
-    ESP_GOTO_ON_ERROR(esp_a2d_sink_init(), host_enabled, TAG, "start A2DP sink");
+    ESP_GOTO_ON_ERROR(esp_avrc_tg_register_callback(on_avrc_event), host_enabled, TAG, "register AVRCP events");
+    ESP_GOTO_ON_ERROR(esp_avrc_tg_init(), host_enabled, TAG, "start AVRCP target");
+    esp_avrc_rn_evt_cap_mask_t notifications = {0};
+    esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &notifications, ESP_AVRC_RN_VOLUME_CHANGE);
+    ESP_GOTO_ON_ERROR(esp_avrc_tg_set_rn_evt_cap(&notifications), avrc_enabled, TAG, "enable AVRCP volume control");
+    ESP_GOTO_ON_ERROR(esp_a2d_register_callback(on_audio_event), avrc_enabled, TAG, "register A2DP events");
+    ESP_GOTO_ON_ERROR(esp_a2d_sink_init(), avrc_enabled, TAG, "start A2DP sink");
+    ESP_GOTO_ON_ERROR(esp_a2d_sink_register_data_callback(on_decoded_pcm), a2dp_enabled, TAG, "register decoded PCM");
     return ESP_OK;
 
+a2dp_enabled:
+    esp_a2d_sink_deinit();
+avrc_enabled:
+    esp_avrc_tg_deinit();
 host_enabled:
     esp_bluedroid_disable();
 host_init:
