@@ -7,8 +7,11 @@
 /sdkconfig.lcd.old
 /sdkconfig.voice
 /sdkconfig.voice.old
+/sdkconfig.speaker
+/sdkconfig.speaker.old
 /managed_components/
 /dependencies.lock
+/dependencies.lock.speaker
 /components/house_mqtt/mqtt_local_config.h
 /components/weather/weather_local_config.h
 /IMG_6881.gif

@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "driver/i2s_std.h"
 #include "esp_check.h"
@@ -13,6 +14,7 @@
 #include "esp_spiffs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/ringbuf.h"
 #include "freertos/task.h"
 
 #define VOICE_RATE_HZ 16000
@@ -21,25 +23,100 @@
 #define AUDIO_VOLUME_STEP 5
 #define PHRASE_GAP_MS 200
 #define I2S_WRITE_TIMEOUT_MS 100
+#define BT_BUFFER_BYTES (16 * 1024)
 
 typedef struct {
     int16_t left;
     int16_t right;
 } pcm_frame_t;
 
-typedef enum {
-    PLAY_ANNOUNCEMENT,
-    PLAY_MUSIC,
-} audio_request_kind_t;
+typedef struct {
+    uint32_t generation;
+    unsigned rate;
+    unsigned channels;
+} bt_stream_t;
 
 typedef struct {
-    audio_request_kind_t kind;
-    iis_voice_sample_t sample;
-} audio_request_t;
+    uint32_t generation;
+    uint8_t pcm[];
+} bt_packet_t;
+
+typedef struct {
+    i2s_chan_handle_t tx;
+    unsigned rate;
+    bool enabled;
+} audio_output_t;
 
 static const char *const TAG = "iis_voice";
 static QueueHandle_t requests;
+static RingbufHandle_t bt_buffer;
+static TaskHandle_t audio_worker;
+static bool voice_available;
+static portMUX_TYPE bt_lock = portMUX_INITIALIZER_UNLOCKED;
+static bt_stream_t bt_stream;
 static atomic_int volume_percent = 25;
+
+static bt_stream_t read_bt_stream(void)
+{
+    taskENTER_CRITICAL(&bt_lock);
+    const bt_stream_t stream = bt_stream;
+    taskEXIT_CRITICAL(&bt_lock);
+    return stream;
+}
+
+void iis_audio_set_bt_stream(unsigned sample_rate, unsigned channels)
+{
+    if (!audio_worker) {
+        return;
+    }
+    taskENTER_CRITICAL(&bt_lock);
+    if (bt_stream.rate != sample_rate || bt_stream.channels != channels) {
+        ++bt_stream.generation;
+        bt_stream.rate = sample_rate;
+        bt_stream.channels = channels;
+    }
+    taskEXIT_CRITICAL(&bt_lock);
+    xTaskNotifyGive(audio_worker);
+}
+
+void iis_audio_submit_bt_pcm(const uint8_t *data, size_t size)
+{
+    const bt_stream_t stream = read_bt_stream();
+    if (!stream.rate || (stream.channels != 1 && stream.channels != 2)) {
+        return;
+    }
+    const size_t frame_size = stream.channels * sizeof(int16_t);
+    size -= size % frame_size;
+    if (!size || size > xRingbufferGetMaxItemSize(bt_buffer) - sizeof(bt_packet_t)) {
+        return;
+    }
+    void *item;
+    if (xRingbufferSendAcquire(bt_buffer, &item, sizeof(bt_packet_t) + size, 0) == pdTRUE) {
+        bt_packet_t *packet = item;
+        packet->generation = stream.generation;
+        memcpy(packet->pcm, data, size);
+        xRingbufferSendComplete(bt_buffer, packet);
+        xTaskNotifyGive(audio_worker);
+    }
+}
+
+static esp_err_t select_output_rate(audio_output_t *output, unsigned rate)
+{
+    if (output->rate != rate) {
+        if (output->enabled) {
+            ESP_RETURN_ON_ERROR(i2s_channel_disable(output->tx), TAG, "stop I2S before clock change");
+            output->enabled = false;
+        }
+        const i2s_std_clk_config_t clock = I2S_STD_CLK_DEFAULT_CONFIG(rate);
+        ESP_RETURN_ON_ERROR(i2s_channel_reconfig_std_clock(output->tx, &clock), TAG, "set I2S sample rate");
+        output->rate = rate;
+    }
+    if (!output->enabled) {
+        ESP_RETURN_ON_ERROR(i2s_channel_enable(output->tx), TAG, "enable I2S");
+        output->enabled = true;
+    }
+    return ESP_OK;
+}
 
 static esp_err_t write_frames(i2s_chan_handle_t tx, const pcm_frame_t *frames, size_t count)
 {
@@ -49,6 +126,14 @@ static esp_err_t write_frames(i2s_chan_handle_t tx, const pcm_frame_t *frames, s
                         TAG, "write I2S samples");
     ESP_RETURN_ON_FALSE(written == bytes, ESP_FAIL, TAG, "short I2S write");
     return ESP_OK;
+}
+
+static esp_err_t write_voice_frames(i2s_chan_handle_t tx, const pcm_frame_t *frames, size_t count)
+{
+    if (read_bt_stream().rate) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return write_frames(tx, frames, count);
 }
 
 static esp_err_t play_clip(i2s_chan_handle_t tx, const char *name)
@@ -70,7 +155,7 @@ static esp_err_t play_clip(i2s_chan_handle_t tx, const char *name)
             const int16_t sample = (int32_t)mono[i] * volume / IIS_AUDIO_VOLUME_MAX;
             frames[i] = (pcm_frame_t){.left = sample, .right = sample};
         }
-        ESP_GOTO_ON_ERROR(write_frames(tx, frames, count), done, TAG, "play %s", path);
+        ESP_GOTO_ON_ERROR(write_voice_frames(tx, frames, count), done, TAG, "play %s", path);
     }
     ESP_GOTO_ON_FALSE(!ferror(file), ESP_FAIL, done, TAG, "read %s", path);
 
@@ -83,7 +168,7 @@ static esp_err_t play_gap(i2s_chan_handle_t tx)
 {
     const pcm_frame_t silence[PCM_BLOCK_FRAMES] = {0};
     for (int elapsed_ms = 0; elapsed_ms < PHRASE_GAP_MS; elapsed_ms += PCM_BLOCK_MS) {
-        ESP_RETURN_ON_ERROR(write_frames(tx, silence, PCM_BLOCK_FRAMES), TAG, "send phrase gap");
+        ESP_RETURN_ON_ERROR(write_voice_frames(tx, silence, PCM_BLOCK_FRAMES), TAG, "send phrase gap");
     }
     return ESP_OK;
 }
@@ -165,25 +250,63 @@ static esp_err_t speak_environment(i2s_chan_handle_t tx, const iis_voice_sample_
     return ESP_OK;
 }
 
-static void voice_task(void *arg)
+static esp_err_t play_bt_packet(audio_output_t *output, const bt_packet_t *packet, size_t size,
+                                const bt_stream_t *stream)
 {
-    i2s_chan_handle_t tx = arg;
+    const size_t frame_size = stream->channels * sizeof(int16_t);
+    const uint8_t *pcm = packet->pcm;
+    size_t remaining = (size - sizeof(*packet)) / frame_size;
+    pcm_frame_t frames[PCM_BLOCK_FRAMES];
+
+    ESP_RETURN_ON_ERROR(select_output_rate(output, stream->rate), TAG, "configure Bluetooth audio clock");
+    while (remaining && read_bt_stream().generation == stream->generation) {
+        const size_t count = remaining < PCM_BLOCK_FRAMES ? remaining : PCM_BLOCK_FRAMES;
+        const int volume = iis_audio_get_volume();
+        for (size_t i = 0; i < count; ++i, pcm += frame_size) {
+            int16_t left, right;
+            memcpy(&left, pcm, sizeof(left));
+            if (stream->channels == 2) {
+                memcpy(&right, pcm + sizeof(left), sizeof(right));
+            } else {
+                right = left;
+            }
+            // Mix both channels for the board's single MAX98357A output.
+            const int16_t mixed = ((int32_t)left + right) * volume / (2 * IIS_AUDIO_VOLUME_MAX);
+            frames[i] = (pcm_frame_t){.left = mixed, .right = mixed};
+        }
+        ESP_RETURN_ON_ERROR(write_frames(output->tx, frames, count), TAG, "play Bluetooth audio");
+        remaining -= count;
+    }
+    return ESP_OK;
+}
+
+static void audio_task(void *arg)
+{
+    audio_output_t output = {.tx = arg, .rate = VOICE_RATE_HZ, .enabled = true};
     while (true) {
-        audio_request_t request;
-        if (xQueueReceive(requests, &request, portMAX_DELAY) != pdTRUE) {
+        size_t size;
+        bt_packet_t *packet = xRingbufferReceive(bt_buffer, &size, 0);
+        const bt_stream_t stream = read_bt_stream();
+        if (packet) {
+            if (stream.rate && packet->generation == stream.generation) {
+                play_bt_packet(&output, packet, size, &stream);
+            }
+            vRingbufferReturnItem(bt_buffer, packet);
             continue;
         }
-        esp_err_t ret;
-        if (request.kind == PLAY_MUSIC) {
-            ESP_LOGI(TAG, "Playing music");
-            ret = play_clip(tx, "music");
-        } else {
+        iis_voice_sample_t request;
+        if (!stream.rate && xQueueReceive(requests, &request, 0) == pdTRUE) {
             ESP_LOGI(TAG, "Speaking environment readings");
-            ret = speak_environment(tx, &request.sample);
+            esp_err_t err = select_output_rate(&output, VOICE_RATE_HZ);
+            if (err == ESP_OK) {
+                err = speak_environment(output.tx, &request);
+            }
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Voice playback ended (%s)", esp_err_to_name(err));
+            }
+            continue;
         }
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Audio playback failed (%s)", esp_err_to_name(ret));
-        }
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
 }
 
@@ -199,7 +322,11 @@ esp_err_t iis_voice_start(void)
         .max_files = 1,
         .format_if_mount_failed = false,
     };
-    ESP_RETURN_ON_ERROR(esp_vfs_spiffs_register(&storage_config), TAG, "mount voice partition");
+    const esp_err_t storage_status = esp_vfs_spiffs_register(&storage_config);
+    voice_available = storage_status == ESP_OK;
+    if (!voice_available) {
+        ESP_LOGW(TAG, "Offline speech unavailable: %s", esp_err_to_name(storage_status));
+    }
 
     i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
     channel_config.dma_frame_num = PCM_BLOCK_FRAMES;
@@ -219,16 +346,18 @@ esp_err_t iis_voice_start(void)
     esp_err_t ret;
     i2s_chan_handle_t tx = NULL;
     bool enabled = false;
-    requests = xQueueCreate(1, sizeof(audio_request_t));
+    requests = xQueueCreate(1, sizeof(iis_voice_sample_t));
     ESP_GOTO_ON_FALSE(requests, ESP_ERR_NO_MEM, failed, TAG, "create voice queue");
+    bt_buffer = xRingbufferCreate(BT_BUFFER_BYTES, RINGBUF_TYPE_NOSPLIT);
+    ESP_GOTO_ON_FALSE(bt_buffer, ESP_ERR_NO_MEM, failed, TAG, "create Bluetooth PCM buffer");
     ESP_GOTO_ON_ERROR(i2s_new_channel(&channel_config, &tx, NULL), failed, TAG, "allocate I2S1 TX");
     ESP_GOTO_ON_ERROR(i2s_channel_init_std_mode(tx, &standard_config), failed, TAG, "configure speech I2S");
     ESP_GOTO_ON_ERROR(i2s_channel_enable(tx), failed, TAG, "start I2S1 clocks");
     enabled = true;
-    ESP_GOTO_ON_FALSE(xTaskCreate(voice_task, "voice", 5120, tx, 5, NULL) == pdPASS,
-                      ESP_ERR_NO_MEM, failed, TAG, "start voice task");
+    ESP_GOTO_ON_FALSE(xTaskCreate(audio_task, "audio", 5120, tx, 5, &audio_worker) == pdPASS,
+                      ESP_ERR_NO_MEM, failed, TAG, "start audio task");
 
-    ESP_LOGI(TAG, "Offline audio ready on I2S1; send speak or music");
+    ESP_LOGI(TAG, "I2S1 audio ready");
     return ESP_OK;
 
 failed:
@@ -242,7 +371,14 @@ failed:
         vQueueDelete(requests);
         requests = NULL;
     }
-    esp_vfs_spiffs_unregister(storage_config.partition_label);
+    if (bt_buffer) {
+        vRingbufferDelete(bt_buffer);
+        bt_buffer = NULL;
+    }
+    if (voice_available) {
+        esp_vfs_spiffs_unregister(storage_config.partition_label);
+        voice_available = false;
+    }
     return ret;
 }
 
@@ -251,7 +387,7 @@ esp_err_t iis_voice_request(const iis_voice_sample_t *sample)
     if (!sample) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (!requests) {
+    if (!audio_worker || !voice_available || read_bt_stream().rate) {
         return ESP_ERR_INVALID_STATE;
     }
     iis_voice_sample_t request = *sample;
@@ -261,17 +397,11 @@ esp_err_t iis_voice_request(const iis_voice_sample_t *sample)
     if (!request.aht20_valid && !request.bh1750_valid) {
         return ESP_ERR_NOT_FOUND;
     }
-    const audio_request_t audio = {.kind = PLAY_ANNOUNCEMENT, .sample = request};
-    return xQueueSend(requests, &audio, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
-}
-
-esp_err_t iis_music_request(void)
-{
-    if (!requests) {
-        return ESP_ERR_INVALID_STATE;
+    if (xQueueSend(requests, &request, 0) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
     }
-    const audio_request_t audio = {.kind = PLAY_MUSIC};
-    return xQueueSend(requests, &audio, 0) == pdTRUE ? ESP_OK : ESP_ERR_TIMEOUT;
+    xTaskNotifyGive(audio_worker);
+    return ESP_OK;
 }
 
 esp_err_t iis_audio_set_volume(int percent)

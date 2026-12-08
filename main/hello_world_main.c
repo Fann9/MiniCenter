@@ -10,6 +10,7 @@
 #include "aht20.h"
 #include "bh1750.h"
 #include "board_buttons.h"
+#include "bt_speaker.h"
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
 #include "esp_err.h"
@@ -17,9 +18,6 @@
 #include "freertos/task.h"
 #include "house_mqtt.h"
 #include "iis_voice.h"
-#include "lcd_environment.h"
-#include "motor.h"
-// #include "mx02p.h"
 #include "sdkconfig.h"
 #include "status_led.h"
 #include "weather.h"
@@ -143,18 +141,6 @@ static void uart_report_readings(const sensor_sample_t *sample)
     }
 }
 
-static void request_music_playback(void)
-{
-    const esp_err_t err = iis_music_request();
-    if (err == ESP_OK) {
-        uart_sendf("Music queued\r\n");
-    } else if (err == ESP_ERR_TIMEOUT) {
-        uart_sendf("Audio queue full\r\n");
-    } else {
-        uart_sendf("Audio unavailable (%s)\r\n", esp_err_to_name(err));
-    }
-}
-
 static void request_sensor_announcement(void)
 {
     const sensor_sample_t sample = copy_latest_sample();
@@ -227,25 +213,11 @@ static bool handle_serial_command(const uint8_t *line, size_t length)
         return true;
     }
 
-    static const char music_command[] = "music";
-    if (length == sizeof(music_command) - 1 && memcmp(line, music_command, length) == 0) {
-        request_music_playback();
-        return true;
-    }
-
     static const char speak_command[] = "speak";
     if (length == sizeof(speak_command) - 1 && memcmp(line, speak_command, length) == 0) {
         request_sensor_announcement();
         return true;
     }
-
-#if 0 // MX-02P is temporarily excluded from the build.
-    static const char ble_command[] = "ble";
-    if (length == sizeof(ble_command) - 1 && memcmp(line, ble_command, length) == 0) {
-        uart_sendf("%s\r\n", mx02p_request_connection() ? "BLE connection requested" : "BLE task unavailable");
-        return true;
-    }
-#endif
 
     static const char wifi_command[] = "wifi status";
     if (length == sizeof(wifi_command) - 1 && memcmp(line, wifi_command, length) == 0) {
@@ -404,61 +376,10 @@ static void sensor_task(void *arg)
     }
 }
 
-static lcd_environment_t read_lcd_environment(void)
+static void handle_audio_button(board_button_t button, board_button_event_t event)
 {
-    const sensor_sample_t sample = copy_latest_sample();
-    const bool bus_ready = sample.sequence != 0 && sample.bus_status == ESP_OK;
-    return (lcd_environment_t){
-        .sequence = sample.sequence,
-        .temperature_c = sample.aht20.temperature_c,
-        .humidity_pct = sample.aht20.relative_humidity_pct,
-        .illuminance_lx = sample.illuminance_lx,
-        .aht20_valid = bus_ready && sample.aht20_init_status == ESP_OK && sample.aht20_read_status == ESP_OK,
-        .bh1750_valid = bus_ready && sample.bh1750_init_status == ESP_OK && sample.bh1750_read_status == ESP_OK,
-    };
-}
-
-static void lcd_task(void *arg)
-{
-    lcd_run_environment(read_lcd_environment);
-    motor_request_stop();
-    vTaskDelete(NULL);
-}
-
-static void handle_lcd_button(board_button_t button, board_button_event_t event)
-{
-    const bool forward_button = button == BOARD_BUTTON_SW2;
     if (event == BOARD_BUTTON_LONG_PRESS || event == BOARD_BUTTON_HOLD) {
-        lcd_request_hold(forward_button, event == BOARD_BUTTON_HOLD);
-    } else if (event == BOARD_BUTTON_DOUBLE_CLICK) {
-        const lcd_command_t command = lcd_request_navigation(forward_button ? LCD_NAV_BACK : LCD_NAV_CONFIRM);
-        switch (command) {
-        case LCD_COMMAND_PLAY_MUSIC:
-            request_music_playback();
-            break;
-        case LCD_COMMAND_ANNOUNCE:
-            request_sensor_announcement();
-            break;
-        case LCD_COMMAND_LIGHT_ON:
-        case LCD_COMMAND_LIGHT_OFF:
-            status_led_override_manual(command == LCD_COMMAND_LIGHT_ON);
-            break;
-        case LCD_COMMAND_MOTOR_FORWARD:
-        case LCD_COMMAND_MOTOR_REVERSE: {
-            const esp_err_t err = motor_request_pulse(command == LCD_COMMAND_MOTOR_FORWARD ? MOTOR_FORWARD : MOTOR_REVERSE);
-            if (err != ESP_OK) {
-                uart_sendf("Motor pulse unavailable (%s)\r\n", esp_err_to_name(err));
-            }
-            break;
-        }
-        case LCD_COMMAND_MOTOR_STOP:
-            motor_request_stop();
-            break;
-        case LCD_COMMAND_NONE:
-            break;
-        }
-    } else {
-        lcd_request_navigation(forward_button ? LCD_NAV_NEXT : LCD_NAV_PREVIOUS);
+        iis_audio_step_volume(button == BOARD_BUTTON_SW2);
     }
 }
 
@@ -481,33 +402,25 @@ void app_main(void)
                                  UART_PIN_NO_CHANGE));
 
     ESP_ERROR_CHECK(status_led_init());
-    const esp_err_t motor_status = motor_start();
-    if (motor_status != ESP_OK) {
-        uart_sendf("Motor startup failed (%s)\r\n", esp_err_to_name(motor_status));
+    const esp_err_t audio_status = iis_voice_start();
+    if (audio_status == ESP_OK) {
+        const esp_err_t bluetooth_status = bt_speaker_start();
+        if (bluetooth_status != ESP_OK) {
+            uart_sendf("Bluetooth speaker startup failed (%s)\r\n", esp_err_to_name(bluetooth_status));
+        }
+    } else {
+        uart_sendf("Audio startup failed (%s)\r\n", esp_err_to_name(audio_status));
     }
-#if 0 // MX-02P is temporarily excluded from the build.
-    esp_err_t ble_status = mx02p_start();
-    if (ble_status != ESP_OK) {
-        uart_sendf("BLE startup failed (%s)\r\n", esp_err_to_name(ble_status));
-    }
-#endif
-    esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
+    const esp_err_t mqtt_status = house_mqtt_start(read_mqtt_sample);
     if (mqtt_status != ESP_OK) {
         uart_sendf("MQTT startup failed (%s)\r\n", esp_err_to_name(mqtt_status));
-    }
-    esp_err_t voice_status = iis_voice_start();
-    if (voice_status != ESP_OK) {
-        uart_sendf("Voice startup failed (%s)\r\n", esp_err_to_name(voice_status));
     }
     BaseType_t uart_task_result = xTaskCreate(uart_task, "serial", 4096, NULL, 5, NULL);
     ESP_ERROR_CHECK(uart_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     BaseType_t sensor_task_result = xTaskCreate(sensor_task, "sensors", 4096, NULL, 6, NULL);
     ESP_ERROR_CHECK(sensor_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 
-    BaseType_t lcd_task_result = xTaskCreate(lcd_task, "lcd", 6144, NULL, 5, NULL);
-    ESP_ERROR_CHECK(lcd_task_result == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
-
-    esp_err_t button_status = board_buttons_start(handle_lcd_button);
+    esp_err_t button_status = board_buttons_start(handle_audio_button);
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
     }
