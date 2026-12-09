@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: CC0-1.0 */
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -20,6 +21,7 @@
 #include "lcd_lyrics.h"
 #include "sdkconfig.h"
 #include "status_led.h"
+#include "wifi_clock.h"
 
 #define UART_PORT UART_NUM_0
 #define UART_BAUD_RATE 115200
@@ -53,6 +55,10 @@ static void publish_sample(sensor_sample_t *sample)
     taskENTER_CRITICAL(&sample_lock);
     latest_sample = *sample;
     taskEXIT_CRITICAL(&sample_lock);
+    const bool aht20_valid = sample->bus_status == ESP_OK && sample->aht20_init_status == ESP_OK &&
+                             sample->aht20_read_status == ESP_OK;
+    lcd_lyrics_set_environment(aht20_valid, (int)lroundf(sample->aht20.temperature_c),
+                              (int)lroundf(sample->aht20.relative_humidity_pct));
 }
 
 static sensor_sample_t copy_latest_sample(void)
@@ -156,8 +162,27 @@ static void request_sensor_announcement(void)
 
 static bool handle_serial_command(const uint8_t *line, size_t length)
 {
+    if (length >= 4 && memcmp(line, "time", 4) == 0 && (length == 4 || line[4] == ' ')) {
+        if (length == 10 && line[7] == ':' && line[5] >= '0' && line[5] <= '2' &&
+                line[6] >= '0' && line[6] <= '9' && line[8] >= '0' && line[8] <= '5' &&
+                line[9] >= '0' && line[9] <= '9') {
+            const unsigned hours = (line[5] - '0') * 10 + line[6] - '0';
+            const unsigned minutes = (line[8] - '0') * 10 + line[9] - '0';
+            if (hours < 24) {
+                lcd_lyrics_set_clock(hours * 60 + minutes);
+                uart_sendf("LCD time set to %02u:%02u\r\n", hours, minutes);
+                return true;
+            }
+        }
+        uart_sendf("Usage: time HH:MM\r\n");
+        return true;
+    }
+
     static const char metadata_command[] = "bt metadata";
     if (length == sizeof(metadata_command) - 1 && memcmp(line, metadata_command, length) == 0) {
+        const bt_speaker_playback_t player = bt_speaker_get_playback();
+        uart_sendf("LCD track: %s | artist: %s\r\n", player.title[0] ? player.title : "--",
+                   player.artist[0] ? player.artist : "--");
         const esp_err_t err = bt_speaker_request_metadata();
         if (err != ESP_OK) {
             uart_sendf("Track metadata unavailable (%s)\r\n", esp_err_to_name(err));
@@ -293,14 +318,16 @@ static void sensor_task(void *arg)
 
     TickType_t sample_time = xTaskGetTickCount();
     TickType_t remainder = 0;
+    unsigned sensor_cycle = 0;
     while (true) {
-        if (sample.aht20_init_status == ESP_OK) {
+        if (sensor_cycle == 0 && sample.aht20_init_status == ESP_OK) {
             sample.aht20_read_status = aht20_read(aht20, &sample.aht20);
         }
         if (sample.bh1750_init_status == ESP_OK) {
             sample.bh1750_read_status = bh1750_read(bh1750, &sample.illuminance_lx);
         }
         publish_sample(&sample);
+        sensor_cycle = (sensor_cycle + 1) % SENSOR_SAMPLE_RATE_HZ;
 
         // Carry fractional ticks so three sampling periods add up to one second.
         TickType_t period = configTICK_RATE_HZ / SENSOR_SAMPLE_RATE_HZ;
@@ -323,6 +350,17 @@ static void handle_audio_button(board_button_t button, board_button_event_t even
         if (iis_audio_get_volume() != previous) {
             bt_speaker_notify_volume_changed();
         }
+        lcd_lyrics_request_volume();
+        return;
+    }
+
+    const bool previous = button == BOARD_BUTTON_SW2;
+    const bool toggle = event == BOARD_BUTTON_DOUBLE_CLICK;
+    const bt_speaker_control_t control = toggle ? BT_SPEAKER_TOGGLE_PLAYBACK :
+                                        previous ? BT_SPEAKER_PREVIOUS_TRACK : BT_SPEAKER_NEXT_TRACK;
+    const esp_err_t result = bt_speaker_send_control(control);
+    if (result != ESP_OK) {
+        uart_sendf("Bluetooth media control failed (%s)\r\n", esp_err_to_name(result));
     }
 }
 
@@ -363,7 +401,10 @@ void app_main(void)
     if (button_status != ESP_OK) {
         uart_sendf("Button startup failed (%s)\r\n", esp_err_to_name(button_status));
     }
-    if (xTaskCreatePinnedToCore(lcd_lyrics_task, "lyrics_lcd", 4096, NULL, 4, NULL, 1) != pdPASS) {
+    if (xTaskCreatePinnedToCore(lcd_lyrics_task, "lyrics_lcd", 8192, NULL, 4, NULL, 1) != pdPASS) {
         uart_sendf("Lyrics display task startup failed\r\n");
+    }
+    if (xTaskCreate(wifi_clock_task, "wifi_clock", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+        uart_sendf("Wi-Fi clock task startup failed\r\n");
     }
 }

@@ -370,7 +370,7 @@ esp_err_t iis_voice_start(void)
     const esp_vfs_spiffs_conf_t storage_config = {
         .base_path = "/voice",
         .partition_label = "voice",
-        .max_files = 1,
+        .max_files = 2,
         .format_if_mount_failed = false,
     };
     const esp_err_t storage_status = esp_vfs_spiffs_register(&storage_config);

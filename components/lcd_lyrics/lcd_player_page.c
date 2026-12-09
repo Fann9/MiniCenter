@@ -1,0 +1,579 @@
+/* SPDX-License-Identifier: CC0-1.0 */
+
+#include "lcd_player_page.h"
+
+#include <string.h>
+
+#define BACKGROUND_COLOR 0x101114
+#define TEXT_COLOR 0xF4F5F8
+#define SUBTLE_COLOR 0x9A9CA4
+#define PREVIOUS_COLOR 0x7F828A
+#define TRACK_COLOR 0x303238
+#define CONNECTED_COLOR 0x36E7A1
+#define POPUP_COLOR 0x26282C
+#define LYRIC_UPPER_Y 19
+#define LYRIC_LOWER_Y 55
+#define LYRIC_ROW_HEIGHT 26
+#define LYRIC_WIDTH 294
+#define LYRIC_TRANSITION_MS 280
+#define METER_BOTTOM_Y 46
+#define METER_MAX_HEIGHT 12
+#define METER_HEIGHT_STEPS 16
+#define METER_PLAYBACK_SLOWDOWN 3
+#define POPUP_HOLD_MS 1400
+
+enum { POPUP_NONE, POPUP_NOTICE, POPUP_VOLUME, POPUP_SEEK };
+
+LV_FONT_DECLARE(lcd_lyrics_font);
+LV_FONT_DECLARE(lcd_title_font);
+LV_FONT_DECLARE(lcd_artist_font);
+
+/* Single-color alpha masks drawn at the LCD's native pixel size. */
+static const uint8_t thermometer_pixels[] = {
+      0,   0,  64, 224,  64,   0,   0,
+      0,   0,  96, 255,  96,   0,   0,
+      0,   0,  96, 255,  96,   0,   0,
+      0,   0,  96, 255,  96,   0,   0,
+      0,   0,  96, 255,  96,   0,   0,
+      0,   0,  96, 255,  96,   0,   0,
+      0,   0, 160, 255, 160,   0,   0,
+      0, 128, 255, 255, 255, 128,   0,
+      0, 224, 255, 255, 255, 224,   0,
+      0, 128, 255, 255, 255, 128,   0,
+      0,   0, 128, 224, 128,   0,   0,
+};
+
+static const lv_image_dsc_t thermometer = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = 7, .h = 11, .stride = 7},
+    .data_size = sizeof(thermometer_pixels),
+    .data = thermometer_pixels,
+};
+
+static const uint8_t droplet_pixels[] = {
+      0,   0,   0,  48, 224,  48,   0,   0,   0,
+      0,   0,   0, 192,  96, 192,   0,   0,   0,
+      0,   0, 112, 176,   0, 176, 112,   0,   0,
+      0,  32, 224,  16,   0,  16, 224,  32,   0,
+      0, 144, 144,   0,   0,   0, 144, 144,   0,
+     32, 224,  32,   0,   0,   0,  32, 224,  32,
+     64, 208,   0,   0,   0,   0,   0, 208,  64,
+     16, 224,  64,   0,   0,   0,  64, 224,  16,
+      0,  80, 224,  96,  32,  96, 224,  80,   0,
+      0,   0,  64, 208, 255, 208,  64,   0,   0,
+};
+
+static const lv_image_dsc_t droplet = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = 9, .h = 10, .stride = 9},
+    .data_size = sizeof(droplet_pixels),
+    .data = droplet_pixels,
+};
+
+static const uint8_t music_note_pixels[] = {
+      0,   0,   0,   0,   0, 192, 128,   0,   0,   0,
+      0,   0,   0,   0,   0, 255, 255, 144,   0,   0,
+      0,   0,   0,   0,   0, 255, 128, 192, 176,  16,
+      0,   0,   0,   0,   0, 255,  64,   0, 128, 128,
+      0,   0,   0,   0,   0, 255,  64,   0,   0,   0,
+      0,   0,   0,   0,   0, 255,  64,   0,   0,   0,
+      0,   0,  32, 128, 208, 255,  64,   0,   0,   0,
+      0,  96, 240, 255, 255, 255,  32,   0,   0,   0,
+     32, 240, 255, 255, 255, 160,   0,   0,   0,   0,
+     16, 176, 255, 255, 128,   0,   0,   0,   0,   0,
+      0,  32, 128,  96,   0,   0,   0,   0,   0,   0,
+};
+
+static const lv_image_dsc_t music_note = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = 10, .h = 11, .stride = 10},
+    .data_size = sizeof(music_note_pixels),
+    .data = music_note_pixels,
+};
+
+static const uint8_t bluetooth_pixels[] = {
+      0,   0,   0,  48, 163,  20,   0,   0,   0,
+      0,   0,   0,  96, 255, 215,  36,   0,   0,
+      0,   0,   0,  96, 255, 231, 231,  56,   0,
+    108, 227,  48,  96, 255,  28, 223, 243,  36,
+     32, 215, 243, 167, 255, 116, 251, 191,   8,
+      0,  16, 191, 255, 255, 255, 159,   4,   0,
+      0,   0,  16, 239, 255, 207,   4,   0,   0,
+      0,  28, 211, 255, 255, 255, 179,  12,   0,
+     44, 231, 231, 155, 255,  88, 247, 207,  16,
+     96, 199,  36,  96, 255,  44, 231, 231,  32,
+      0,   0,   0,  96, 255, 243, 215,  40,   0,
+      0,   0,   0,  96, 255, 195,  24,   0,   0,
+      0,   0,   0,  40, 135,  12,   0,   0,   0,
+};
+
+static const lv_image_dsc_t bluetooth = {
+    .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_A8, .w = 9, .h = 13, .stride = 9},
+    .data_size = sizeof(bluetooth_pixels),
+    .data = bluetooth_pixels,
+};
+
+static lv_obj_t *make_icon(lv_obj_t *parent, const lv_image_dsc_t *source, uint32_t color, int x, int y)
+{
+    lv_obj_t *icon = lv_image_create(parent);
+    lv_image_set_src(icon, source);
+    lv_obj_set_style_image_recolor(icon, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_set_style_image_recolor_opa(icon, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_pos(icon, x, y);
+    return icon;
+}
+
+static lv_obj_t *make_label(lv_obj_t *parent, const lv_font_t *font, uint32_t color)
+{
+    lv_obj_t *label = lv_label_create(parent);
+    lv_label_set_text_static(label, "");
+    lv_obj_set_style_text_font(label, font, LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, lv_color_hex(color), LV_PART_MAIN);
+    return label;
+}
+
+static bool set_label(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) == 0) {
+        return false;
+    }
+    lv_label_set_text(label, text);
+    return true;
+}
+
+static lv_obj_t *make_bar(lv_obj_t *parent, int width)
+{
+    lv_obj_t *bar = lv_bar_create(parent);
+    lv_obj_remove_style_all(bar);
+    lv_obj_set_size(bar, width, 3);
+    lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(TRACK_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(bar, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(bar, lv_color_hex(TEXT_COLOR), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_bar_set_range(bar, 0, 1000);
+    return bar;
+}
+
+static void move_y(void *object, int32_t y)
+{
+    lv_obj_set_y(object, y);
+}
+
+static void text_opacity(void *object, int32_t opacity)
+{
+    lv_obj_set_style_text_opa(object, (lv_opa_t)opacity, LV_PART_MAIN);
+}
+
+static void animate(void *object, lv_anim_exec_xcb_t apply, int from, int to, uint32_t duration,
+                    lv_anim_path_cb_t path, lv_anim_completed_cb_t completed)
+{
+    lv_anim_delete(object, apply);
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, object);
+    lv_anim_set_exec_cb(&animation, apply);
+    lv_anim_set_values(&animation, from, to);
+    lv_anim_set_duration(&animation, duration);
+    lv_anim_set_path_cb(&animation, path);
+    lv_anim_set_completed_cb(&animation, completed);
+    lv_anim_start(&animation);
+}
+
+static void popup_opacity(void *context, int32_t opacity)
+{
+    lcd_player_page_t *page = context;
+    page->popup_opacity = opacity;
+    lv_obj_set_style_bg_opa(page->popup, opacity * LV_OPA_70 / LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_opa(page->popup, opacity * LV_OPA_60 / LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_text_opa(page->popup_label, opacity, LV_PART_MAIN);
+    lv_obj_set_style_text_opa(page->popup_icon, opacity, LV_PART_MAIN);
+    lv_obj_set_style_image_opa(page->popup_music_icon, opacity, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(page->popup_bar, opacity * LV_OPA_60 / LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(page->popup_bar, opacity, LV_PART_INDICATOR);
+}
+
+static void hide_popup(lv_anim_t *animation)
+{
+    lcd_player_page_t *page = animation->var;
+    lv_obj_add_flag(page->popup, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void dismiss_popup(lv_timer_t *timer)
+{
+    lcd_player_page_t *page = lv_timer_get_user_data(timer);
+    const int y = lv_obj_get_y(page->popup);
+    animate(page->popup, move_y, y, y + (page->popup_kind == POPUP_NOTICE ? -5 : 5),
+            150, lv_anim_path_ease_in, NULL);
+    animate(page, popup_opacity, page->popup_opacity, 0, 155, lv_anim_path_ease_in_out, hide_popup);
+    page->popup_kind = POPUP_NONE;
+    lv_timer_pause(timer);
+}
+
+static void show_popup(lcd_player_page_t *page, unsigned kind, const char *text, int progress)
+{
+    const bool notice = kind == POPUP_NOTICE;
+    const bool volume = kind == POPUP_VOLUME;
+    const bool new_kind = page->popup_kind != kind;
+    const lv_font_t *font = notice ? &lcd_artist_font : LV_FONT_DEFAULT;
+    lv_point_t text_size;
+    lv_text_get_size(&text_size, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    const int width = notice ? LV_CLAMP(72, text_size.x + 30, 134) : volume ? 144 : 166;
+    const int y = notice ? 8 : volume ? 110 : 65;
+    lv_obj_set_size(page->popup, width, notice ? 22 : volume ? 29 : 40);
+    lv_obj_set_x(page->popup, (320 - width) / 2);
+    lv_obj_set_style_text_font(page->popup_label, font, LV_PART_MAIN);
+    lv_obj_set_style_text_align(page->popup_label, volume ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_set_size(page->popup_label, notice ? width - 27 : volume ? 29 : width - 16, notice ? 16 : 18);
+    lv_obj_set_pos(page->popup_label, notice ? 20 : volume ? 105 : 8, notice ? 2 : volume ? 7 : 4);
+    const bool text_changed = set_label(page->popup_label, text);
+    lv_obj_set_flag(page->popup_music_icon, LV_OBJ_FLAG_HIDDEN, !notice);
+    lv_obj_set_flag(page->popup_icon, LV_OBJ_FLAG_HIDDEN, !volume);
+    if (notice) {
+        lv_obj_add_flag(page->popup_bar, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(page->popup_bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_width(page->popup_bar, volume ? 63 : 136);
+        lv_obj_set_pos(page->popup_bar, volume ? 35 : 14, volume ? 13 : 30);
+        lv_bar_set_value(page->popup_bar, progress, LV_ANIM_OFF);
+    }
+    if (new_kind || (notice && text_changed)) {
+        popup_opacity(page, 0);
+        lv_obj_remove_flag(page->popup, LV_OBJ_FLAG_HIDDEN);
+        animate(page->popup, move_y, y + (notice ? -10 : 10), y, 245, lv_anim_path_overshoot, NULL);
+        animate(page, popup_opacity, 0, LV_OPA_COVER, 190, lv_anim_path_ease_out, NULL);
+        page->popup_kind = kind;
+    }
+    lv_timer_reset(page->popup_timer);
+    lv_timer_resume(page->popup_timer);
+}
+
+void lcd_player_show_volume(lcd_player_page_t *page, int volume)
+{
+    char label[8];
+    lv_snprintf(label, sizeof(label), "%d", volume);
+    show_popup(page, POPUP_VOLUME, label, volume * 10);
+}
+
+static void format_position(char *buffer, size_t size, bool known, uint32_t milliseconds)
+{
+    if (!known) {
+        lv_snprintf(buffer, size, "--:--");
+        return;
+    }
+    const unsigned seconds = milliseconds / 1000;
+    lv_snprintf(buffer, size, "%u:%02u", seconds / 60, seconds % 60);
+}
+
+static void draw_meter(lv_event_t *event)
+{
+    lv_obj_t *bar = lv_event_get_current_target_obj(event);
+    const int32_t height = *(const int32_t *)lv_obj_get_user_data(bar);
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_area_t area;
+    lv_obj_get_coords(bar, &area);
+    area.y1 = area.y2 + 1 - height / METER_HEIGHT_STEPS;
+
+    lv_draw_rect_dsc_t rect;
+    lv_draw_rect_dsc_init(&rect);
+    rect.bg_color = lv_obj_get_style_bg_color(bar, LV_PART_MAIN);
+    lv_draw_rect(layer, &rect, &area);
+
+    const int32_t fraction = height % METER_HEIGHT_STEPS;
+    if (fraction) {
+        // Blend the leading pixel row so height changes are visible between whole pixels.
+        --area.y1;
+        area.y2 = area.y1;
+        rect.bg_opa = fraction * LV_OPA_COVER / METER_HEIGHT_STEPS;
+        lv_draw_rect(layer, &rect, &area);
+    }
+}
+
+static void meter_height(void *object, int32_t height)
+{
+    lv_obj_t *bar = object;
+    int32_t *current = lv_obj_get_user_data(bar);
+    if (*current != height) {
+        *current = height;
+        lv_obj_invalidate(bar);
+    }
+}
+
+static void update_meter(lcd_player_page_t *page, bool connected, bool playing)
+{
+    playing = connected && playing;
+    if (connected == page->meter_connected && playing == page->meter_playing) {
+        return;
+    }
+    page->meter_connected = connected;
+    page->meter_playing = playing;
+
+    static const int peaks[] = {7, 12, 9};
+    static const uint32_t periods[] = {510, 630, 550};
+    for (unsigned i = 0; i < 3; ++i) {
+        lv_obj_t *bar = page->meter[i];
+        lv_anim_delete(bar, meter_height);
+        if (!connected) {
+            lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_remove_flag(bar, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_bg_color(bar, lv_color_hex(playing ? TEXT_COLOR : PREVIOUS_COLOR), LV_PART_MAIN);
+        if (!playing) {
+            animate(bar, meter_height, page->meter_height[i], 2 * METER_HEIGHT_STEPS, 160,
+                    lv_anim_path_ease_out, NULL);
+            continue;
+        }
+
+        lv_anim_t pulse;
+        lv_anim_init(&pulse);
+        lv_anim_set_var(&pulse, bar);
+        lv_anim_set_exec_cb(&pulse, meter_height);
+        lv_anim_set_values(&pulse, 3 * METER_HEIGHT_STEPS, peaks[i] * METER_HEIGHT_STEPS);
+        lv_anim_set_delay(&pulse, i * 160 * METER_PLAYBACK_SLOWDOWN);
+        lv_anim_set_duration(&pulse, periods[i] * METER_PLAYBACK_SLOWDOWN);
+        lv_anim_set_reverse_duration(&pulse, periods[i] * METER_PLAYBACK_SLOWDOWN);
+        lv_anim_set_repeat_count(&pulse, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&pulse, lv_anim_path_ease_in_out);
+        lv_anim_start(&pulse);
+    }
+}
+
+static void set_track_heading(lcd_player_page_t *page, const char *title, const char *artist)
+{
+    if (strcmp(page->heading, title) == 0 && strcmp(page->artist_text, artist) == 0) {
+        return;
+    }
+    strcpy(page->heading, title);
+    strcpy(page->artist_text, artist);
+    lv_point_t size;
+    lv_text_get_size(&size, title, &lcd_title_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    const int width = LV_CLAMP(1, size.x, artist[0] ? 165 : 251);
+    lv_obj_set_width(page->track, width);
+    lv_label_set_text(page->track, title);
+    lv_obj_set_pos(page->artist, 30 + width + 7, 34);
+    lv_obj_set_width(page->artist, LV_MAX(1, 244 - width));
+    lv_label_set_text(page->artist, artist);
+}
+
+static void set_next_lyric(lcd_player_page_t *page, const char *next, bool entering)
+{
+    lv_obj_t *line = page->lyric_lines[(page->active_lyric + 1) % 3];
+    lv_anim_delete(line, NULL);
+    strcpy(page->next_lyric, next);
+    lv_label_set_text(line, next);
+    lv_obj_set_style_text_font(line, &lcd_title_font, LV_PART_MAIN);
+    lv_obj_set_style_text_color(line, lv_color_hex(PREVIOUS_COLOR), LV_PART_MAIN);
+    if (entering && next[0]) {
+        animate(line, move_y, LYRIC_LOWER_Y + 6, LYRIC_LOWER_Y, LYRIC_TRANSITION_MS,
+                lv_anim_path_ease_out, NULL);
+        animate(line, text_opacity, 0, LV_OPA_COVER, LYRIC_TRANSITION_MS,
+                lv_anim_path_ease_in_out, NULL);
+    } else {
+        lv_obj_set_y(line, LYRIC_LOWER_Y);
+        text_opacity(line, LV_OPA_COVER);
+    }
+}
+
+static void set_lyrics(lcd_player_page_t *page, const char *lyric, const char *next, bool has_lyric)
+{
+    if (page->has_lyric == has_lyric && !strcmp(page->lyric, lyric)) {
+        if (strcmp(page->next_lyric, next) != 0) {
+            set_next_lyric(page, next, true);
+        }
+        return;
+    }
+
+    const bool promote = has_lyric && page->has_lyric;
+    if (!promote) {
+        page->active_lyric = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            lv_anim_delete(page->lyric_lines[i], NULL);
+            lv_label_set_text_static(page->lyric_lines[i], "");
+        }
+    } else {
+        lv_obj_t *outgoing = page->lyric_lines[page->active_lyric];
+        lv_obj_set_style_text_color(outgoing, lv_color_hex(PREVIOUS_COLOR), LV_PART_MAIN);
+        animate(outgoing, move_y, lv_obj_get_y(outgoing), LYRIC_UPPER_Y - (LYRIC_LOWER_Y - LYRIC_UPPER_Y),
+                LYRIC_TRANSITION_MS, lv_anim_path_ease_in_out, NULL);
+        animate(outgoing, text_opacity, LV_OPA_COVER, 0, LYRIC_TRANSITION_MS,
+                lv_anim_path_ease_in_out, NULL);
+        page->active_lyric = (page->active_lyric + 1) % 3;
+    }
+
+    strcpy(page->lyric, lyric);
+    page->has_lyric = has_lyric;
+    lv_obj_t *current = page->lyric_lines[page->active_lyric];
+    lv_point_t size;
+    lv_text_get_size(&size, lyric, &lcd_lyrics_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    lv_obj_set_style_text_font(current, size.x > LYRIC_WIDTH ? &lcd_title_font : &lcd_lyrics_font, LV_PART_MAIN);
+    lv_label_set_text(current, lyric);
+    lv_obj_set_style_text_color(current, lv_color_hex(TEXT_COLOR), LV_PART_MAIN);
+    if (promote) {
+        animate(current, move_y, LYRIC_LOWER_Y, LYRIC_UPPER_Y, LYRIC_TRANSITION_MS,
+                lv_anim_path_ease_in_out, NULL);
+        animate(current, text_opacity, page->next_lyric[0] ? LV_OPA_80 : LV_OPA_20, LV_OPA_COVER,
+                LYRIC_TRANSITION_MS, lv_anim_path_ease_out, NULL);
+    } else {
+        lv_obj_set_y(current, LYRIC_UPPER_Y);
+        text_opacity(current, LV_OPA_COVER);
+    }
+    set_next_lyric(page, next, promote);
+}
+
+void lcd_player_set_top_row(const lcd_player_page_t *page, int minutes, bool sensor_valid,
+                            int temperature, int humidity)
+{
+    char text[32];
+    if (minutes < 0) {
+        set_label(page->clock, "--:--");
+    } else {
+        lv_snprintf(text, sizeof(text), "%02d:%02d", minutes / 60, minutes % 60);
+        set_label(page->clock, text);
+    }
+    if (sensor_valid) {
+        lv_snprintf(text, sizeof(text), "%d°", temperature);
+        set_label(page->temperature, text);
+        lv_snprintf(text, sizeof(text), "%d%%", humidity);
+        set_label(page->humidity, text);
+    } else {
+        set_label(page->temperature, "--°");
+        set_label(page->humidity, "--%");
+    }
+}
+
+void lcd_player_set_playback(lcd_player_page_t *page, const bt_speaker_playback_t *playback,
+                             const char *current_lyric, const char *next_lyric)
+{
+    const bool changed_track = page->track_generation != playback->track_generation;
+    page->track_generation = playback->track_generation;
+    lv_obj_set_flag(page->bluetooth, LV_OBJ_FLAG_HIDDEN, !playback->connected);
+    update_meter(page, playback->connected, playback->playing);
+    if (!playback->connected) {
+        page->notified_track = 0;
+        set_track_heading(page, "MiniCenter Speaker", "");
+        set_lyrics(page, "等待蓝牙连接", "", false);
+    } else {
+        const char *title = playback->title;
+        const char *artist = playback->artist;
+        const bool new_track_info = page->notified_track != playback->track_generation;
+        if (title[0] && artist[0] && new_track_info && page->notified_track &&
+                (strcmp(page->heading, title) || strcmp(page->artist_text, artist))) {
+            char notice[2 * BT_SPEAKER_TRACK_BYTES + 8];
+            lv_snprintf(notice, sizeof(notice), "%s — %s", title, artist);
+            show_popup(page, POPUP_NOTICE, notice, 0);
+        }
+        if (title[0]) {
+            set_track_heading(page, title, artist);
+            if (artist[0] || !page->notified_track) {
+                page->notified_track = playback->track_generation;
+            }
+        }
+        if (current_lyric[0]) {
+            set_lyrics(page, current_lyric, next_lyric, true);
+        } else if (!page->has_lyric) {
+            set_lyrics(page, "", next_lyric, false);
+        }
+    }
+
+    char position[16], duration[16], timing[36];
+    format_position(position, sizeof(position), playback->connected && playback->position_known, playback->position_ms);
+    format_position(duration, sizeof(duration), playback->connected && playback->duration_ms, playback->duration_ms);
+    lv_snprintf(timing, sizeof(timing), "%s / %s", position, duration);
+    set_label(page->timing, timing);
+    const int progress = playback->connected && playback->position_known && playback->duration_ms ?
+                         (int)((uint64_t)playback->position_ms * 1000 / playback->duration_ms) : 0;
+    if (lv_bar_get_value(page->progress) != progress) {
+        lv_bar_set_value(page->progress, progress, LV_ANIM_OFF);
+    }
+    if (page->seek_generation != playback->seek_generation) {
+        if (playback->connected && playback->position_known && !changed_track) {
+            show_popup(page, POPUP_SEEK, timing, progress);
+        }
+        page->seek_generation = playback->seek_generation;
+    }
+}
+
+void lcd_player_page_init(lcd_player_page_t *page, lv_obj_t *screen)
+{
+    lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(BACKGROUND_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
+
+    page->clock = make_label(screen, LV_FONT_DEFAULT, TEXT_COLOR);
+    lv_obj_set_pos(page->clock, 13, 10);
+    make_icon(screen, &thermometer, SUBTLE_COLOR, 229, 12);
+    page->temperature = make_label(screen, LV_FONT_DEFAULT, SUBTLE_COLOR);
+    lv_obj_set_pos(page->temperature, 241, 10);
+    make_icon(screen, &droplet, SUBTLE_COLOR, 272, 12);
+    page->humidity = make_label(screen, LV_FONT_DEFAULT, SUBTLE_COLOR);
+    lv_obj_set_pos(page->humidity, 284, 10);
+    page->bluetooth = make_icon(screen, &bluetooth, CONNECTED_COLOR, 14, 35);
+    page->track = make_label(screen, &lcd_title_font, TEXT_COLOR);
+    lv_obj_set_size(page->track, 251, 21);
+    lv_label_set_long_mode(page->track, LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(page->track, 30, 30);
+    page->artist = make_label(screen, &lcd_artist_font, SUBTLE_COLOR);
+    lv_obj_set_height(page->artist, 16);
+    lv_label_set_long_mode(page->artist, LV_LABEL_LONG_DOT);
+
+    for (unsigned i = 0; i < 3; ++i) {
+        lv_obj_t *bar = lv_obj_create(screen);
+        page->meter[i] = bar;
+        lv_obj_remove_style_all(bar);
+        lv_obj_set_size(bar, 2, METER_MAX_HEIGHT);
+        lv_obj_set_pos(bar, 293 + (int)i * 5, METER_BOTTOM_Y - METER_MAX_HEIGHT);
+        page->meter_height[i] = 2 * METER_HEIGHT_STEPS;
+        lv_obj_set_user_data(bar, &page->meter_height[i]);
+        lv_obj_add_event_cb(bar, draw_meter, LV_EVENT_DRAW_MAIN, NULL);
+        lv_obj_add_flag(bar, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    lv_obj_t *lyric_view = lv_obj_create(screen);
+    lv_obj_remove_style_all(lyric_view);
+    lv_obj_remove_flag(lyric_view, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(lyric_view, 13, 51);
+    lv_obj_set_size(lyric_view, LYRIC_WIDTH, 90);
+    for (unsigned i = 0; i < 3; ++i) {
+        lv_obj_t *line = make_label(lyric_view, &lcd_lyrics_font, TEXT_COLOR);
+        page->lyric_lines[i] = line;
+        lv_obj_set_size(line, LYRIC_WIDTH, LYRIC_ROW_HEIGHT);
+        lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        lv_label_set_long_mode(line, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(line, 0, LYRIC_UPPER_Y);
+    }
+
+    page->progress = make_bar(screen, 294);
+    lv_obj_set_pos(page->progress, 13, 142);
+    page->timing = make_label(screen, LV_FONT_DEFAULT, SUBTLE_COLOR);
+    lv_obj_align(page->timing, LV_ALIGN_TOP_RIGHT, -13, 150);
+
+    page->popup = lv_obj_create(screen);
+    lv_obj_remove_style_all(page->popup);
+    lv_obj_remove_flag(page->popup, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_radius(page->popup, 8, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(page->popup, lv_color_hex(POPUP_COLOR), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(page->popup, LV_OPA_70, LV_PART_MAIN);
+    lv_obj_set_style_border_width(page->popup, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(page->popup, lv_color_hex(0x41434A), LV_PART_MAIN);
+    page->popup_icon = make_label(page->popup, LV_FONT_DEFAULT, TEXT_COLOR);
+    lv_label_set_text_static(page->popup_icon, LV_SYMBOL_VOLUME_MID);
+    lv_obj_set_pos(page->popup_icon, 12, 7);
+    page->popup_music_icon = make_icon(page->popup, &music_note, TEXT_COLOR, 8, 5);
+    page->popup_label = make_label(page->popup, &lcd_title_font, TEXT_COLOR);
+    lv_label_set_long_mode(page->popup_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(page->popup_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    page->popup_bar = make_bar(page->popup, 140);
+    lv_obj_add_flag(page->popup, LV_OBJ_FLAG_HIDDEN);
+    page->popup_timer = lv_timer_create(dismiss_popup, POPUP_HOLD_MS, page);
+    lv_timer_pause(page->popup_timer);
+
+    lcd_player_set_top_row(page, -1, false, 0, 0);
+    lcd_player_set_playback(page, &(bt_speaker_playback_t){0}, "", "");
+}
+
+void lcd_player_page_deinit(lcd_player_page_t *page)
+{
+    lv_anim_delete(page, popup_opacity);
+    if (page->popup_timer) {
+        lv_timer_delete(page->popup_timer);
+    }
+}

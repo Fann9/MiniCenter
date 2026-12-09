@@ -19,6 +19,13 @@
 #include "nvs_flash.h"
 
 #define AVRCP_VOLUME_MAX 127
+#define TRACK_NOTIFICATION_LABEL 13
+#define METADATA_TIMEOUT_MS 1000
+#define TRACK_METADATA_FIELDS (ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST)
+#define SEEK_THRESHOLD_MS 4000
+#define TRACK_START_MS 2500
+#define TRACK_DURATION_TOLERANCE_MS 1000
+#define TRACK_RESTART_TOLERANCE_MS 1000
 
 static const char *const TAG = "bt_speaker";
 static const char *const DEVICE_NAME = "MiniCenter Speaker";
@@ -28,27 +35,79 @@ static bool streaming;
 static atomic_bool volume_notification_pending;
 static atomic_bool metadata_connected;
 static atomic_uint metadata_label;
-static atomic_bool metadata_log_requested;
+static bool track_notifications;
+static bool track_change_pending;
+static bool track_id_changed;
+static bool track_id_known;
+static uint8_t last_track_id[8];
 static portMUX_TYPE playback_lock = portMUX_INITIALIZER_UNLOCKED;
 static bt_speaker_playback_t playback;
+static uint32_t position_updated_ms;
+static struct {
+    uint8_t requested;
+    uint8_t received;
+    uint8_t label;
+    uint32_t sent_at;
+    uint32_t track_generation;
+    char title[BT_SPEAKER_TRACK_BYTES];
+    char artist[BT_SPEAKER_TRACK_BYTES];
+} metadata_query;
+
+static uint8_t next_transaction_label(void)
+{
+    // The track notification keeps its transaction label until the phone reports a change.
+    return atomic_fetch_add(&metadata_label, 1) % TRACK_NOTIFICATION_LABEL;
+}
+
+static uint32_t playback_clock_ms(void)
+{
+    return (uint32_t)xTaskGetTickCount() * portTICK_PERIOD_MS;
+}
+
+static uint32_t position_at(const bt_speaker_playback_t *state, uint32_t elapsed_ms)
+{
+    uint64_t position = state->position_ms;
+    if (state->playing && state->position_known) {
+        position += elapsed_ms;
+    }
+    const uint32_t limit = state->duration_ms ? state->duration_ms : UINT32_MAX;
+    return position > limit ? limit : (uint32_t)position;
+}
 
 static esp_err_t request_metadata(uint8_t attributes)
 {
     if (!atomic_load(&metadata_connected)) {
         return ESP_ERR_INVALID_STATE;
     }
-    const uint8_t label = atomic_fetch_add(&metadata_label, 1) % 16;
-    return esp_avrc_ct_send_metadata_cmd(label, attributes);
+    const uint32_t now = playback_clock_ms();
+    taskENTER_CRITICAL(&playback_lock);
+    // Bluedroid delivers individual fields without the request label. Keep only one query in flight.
+    if (metadata_query.requested && now - metadata_query.sent_at < METADATA_TIMEOUT_MS) {
+        taskEXIT_CRITICAL(&playback_lock);
+        return ESP_ERR_NOT_FINISHED;
+    }
+    const uint8_t label = next_transaction_label();
+    metadata_query.requested = attributes;
+    metadata_query.received = 0;
+    metadata_query.label = label;
+    metadata_query.sent_at = now;
+    metadata_query.track_generation = playback.track_generation;
+    taskEXIT_CRITICAL(&playback_lock);
+
+    const esp_err_t err = esp_avrc_ct_send_metadata_cmd(label, attributes);
+    if (err != ESP_OK) {
+        taskENTER_CRITICAL(&playback_lock);
+        if (metadata_query.label == label && metadata_query.sent_at == now) {
+            metadata_query.requested = 0;
+        }
+        taskEXIT_CRITICAL(&playback_lock);
+    }
+    return err;
 }
 
 esp_err_t bt_speaker_request_metadata(void)
 {
-    atomic_store(&metadata_log_requested, true);
-    const esp_err_t err = request_metadata(ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST | ESP_AVRC_MD_ATTR_ALBUM);
-    if (err != ESP_OK) {
-        atomic_store(&metadata_log_requested, false);
-    }
-    return err;
+    return request_metadata(TRACK_METADATA_FIELDS | ESP_AVRC_MD_ATTR_ALBUM);
 }
 
 esp_err_t bt_speaker_request_title(void)
@@ -59,30 +118,194 @@ esp_err_t bt_speaker_request_title(void)
 bt_speaker_playback_t bt_speaker_get_playback(void)
 {
     taskENTER_CRITICAL(&playback_lock);
-    const bt_speaker_playback_t result = playback;
+    bt_speaker_playback_t result = playback;
+    const uint32_t updated_ms = position_updated_ms;
     taskEXIT_CRITICAL(&playback_lock);
+    result.position_ms = position_at(&result, playback_clock_ms() - updated_ms);
     return result;
 }
 
-static bool store_title(const uint8_t *source, size_t length)
+esp_err_t bt_speaker_request_progress(void)
 {
-    char title[BT_SPEAKER_TEXT_BYTES];
-    size_t copied = length < sizeof(title) ? length : sizeof(title) - 1;
+    if (!atomic_load(&metadata_connected)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return esp_avrc_ct_send_get_play_status_cmd(next_transaction_label());
+}
+
+esp_err_t bt_speaker_send_control(bt_speaker_control_t control)
+{
+    if (!atomic_load(&metadata_connected)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_avrc_pt_cmd_t key;
+    switch (control) {
+    case BT_SPEAKER_PREVIOUS_TRACK:
+        key = ESP_AVRC_PT_CMD_BACKWARD;
+        break;
+    case BT_SPEAKER_NEXT_TRACK:
+        key = ESP_AVRC_PT_CMD_FORWARD;
+        break;
+    case BT_SPEAKER_TOGGLE_PLAYBACK:
+        taskENTER_CRITICAL(&playback_lock);
+        key = playback.playing ? ESP_AVRC_PT_CMD_PAUSE : ESP_AVRC_PT_CMD_PLAY;
+        taskEXIT_CRITICAL(&playback_lock);
+        break;
+    default:
+        return ESP_ERR_INVALID_ARG;
+    }
+    ESP_RETURN_ON_ERROR(esp_avrc_ct_send_passthrough_cmd(next_transaction_label(), key,
+                                                        ESP_AVRC_PT_CMD_STATE_PRESSED), TAG, "send AVRCP key press");
+    return esp_avrc_ct_send_passthrough_cmd(next_transaction_label(), key, ESP_AVRC_PT_CMD_STATE_RELEASED);
+}
+
+static void copy_metadata(char *destination, size_t capacity, const uint8_t *source, size_t length)
+{
+    size_t copied = length < capacity ? length : capacity - 1;
     if (copied < length) {
         while (copied && (source[copied] & 0xc0) == 0x80) {
             --copied;
         }
     }
-    memcpy(title, source, copied);
-    title[copied] = '\0';
+    memcpy(destination, source, copied);
+    destination[copied] = '\0';
+}
+
+static bool store_lyric(const char *line, const char *short_line)
+{
+    if (!line[0] || !strcmp(short_line, playback.title) || !strcmp(line, playback.text)) {
+        return false;
+    }
+    strcpy(playback.text, line);
+    return true;
+}
+
+static bool store_metadata(uint8_t attribute, const uint8_t *source, size_t length)
+{
+    char text[BT_SPEAKER_TEXT_BYTES];
+    char heading[BT_SPEAKER_TRACK_BYTES];
+    copy_metadata(text, sizeof(text), source, length);
+    copy_metadata(heading, sizeof(heading), source, length);
+    if (!text[strspn(text, " \t\r\n")]) {
+        text[0] = '\0';
+        heading[0] = '\0';
+    }
 
     taskENTER_CRITICAL(&playback_lock);
-    const bool changed = strcmp(playback.text, title) != 0;
-    if (changed) {
-        memcpy(playback.text, title, copied + 1);
+    const uint8_t requested = metadata_query.requested;
+    if (!(requested & attribute)) {
+        taskEXIT_CRITICAL(&playback_lock);
+        return false;
+    }
+
+    metadata_query.received |= attribute;
+    const bool current_track = metadata_query.track_generation == playback.track_generation;
+    const bool track_query = (requested & TRACK_METADATA_FIELDS) == TRACK_METADATA_FIELDS;
+    bool report = track_query;
+    if (current_track && !track_query && attribute == ESP_AVRC_MD_ATTR_TITLE) {
+        report = store_lyric(text, heading);
+    } else if (current_track && track_query) {
+        if (attribute == ESP_AVRC_MD_ATTR_TITLE) {
+            strcpy(metadata_query.title, heading);
+        } else if (attribute == ESP_AVRC_MD_ATTR_ARTIST) {
+            strcpy(metadata_query.artist, heading);
+        }
+        if ((metadata_query.received & TRACK_METADATA_FIELDS) == TRACK_METADATA_FIELDS &&
+                metadata_query.title[0]) {
+            // Keep an established heading stable while players reuse the title field for lyrics.
+            if (!playback.title[0]) {
+                strcpy(playback.title, metadata_query.title);
+                strcpy(playback.artist, metadata_query.artist);
+            } else if (metadata_query.artist[0] && !strcmp(playback.title, metadata_query.title)) {
+                strcpy(playback.artist, metadata_query.artist);
+            }
+        }
+    }
+    if ((metadata_query.received & requested) == requested) {
+        metadata_query.requested = 0;
     }
     taskEXIT_CRITICAL(&playback_lock);
-    return changed;
+    return report && current_track;
+}
+
+static void reset_track(void)
+{
+    ++playback.track_generation;
+    playback.text[0] = '\0';
+    playback.title[0] = '\0';
+    playback.artist[0] = '\0';
+    playback.position_known = false;
+    playback.position_ms = 0;
+    playback.duration_ms = 0;
+}
+
+static void start_track(void)
+{
+    taskENTER_CRITICAL(&playback_lock);
+    reset_track();
+    taskEXIT_CRITICAL(&playback_lock);
+    bt_speaker_request_metadata();
+    bt_speaker_request_progress();
+}
+
+static void store_position(const esp_avrc_ct_cb_param_t *param)
+{
+    const uint32_t received = param->play_status_rsp.song_position;
+    const uint32_t duration = param->play_status_rsp.song_length;
+    const uint32_t now = playback_clock_ms();
+    taskENTER_CRITICAL(&playback_lock);
+    const uint32_t expected = position_at(&playback, now - position_updated_ms);
+    const bool restarted = playback.position_known && received <= TRACK_START_MS && expected > received &&
+                           expected - received >= SEEK_THRESHOLD_MS;
+    const bool duration_known = duration && duration != UINT32_MAX;
+    const uint32_t duration_diff = playback.duration_ms > duration ? playback.duration_ms - duration :
+                                   duration - playback.duration_ms;
+    const bool duration_changed = playback.duration_ms && duration_known && duration_diff >= TRACK_DURATION_TOLERANCE_MS;
+    // Some players emit track notifications when their lyric text changes.
+    const bool new_track_at_start = track_id_changed && received <= TRACK_START_MS &&
+                                    expected >= received + TRACK_RESTART_TOLERANCE_MS;
+    const bool changed_track = playback.title[0] &&
+                               (duration_changed || (track_change_pending && (restarted || new_track_at_start)));
+    track_change_pending = false;
+    track_id_changed = false;
+    if (changed_track) {
+        reset_track();
+    } else if (playback.position_known && received != UINT32_MAX &&
+            (expected > received ? expected - received : received - expected) >= SEEK_THRESHOLD_MS) {
+        ++playback.seek_generation;
+    }
+    playback.position_known = received != UINT32_MAX;
+    playback.position_ms = playback.position_known ? received : 0;
+    if (duration_known) {
+        playback.duration_ms = duration;
+    }
+    position_updated_ms = now;
+    if (param->play_status_rsp.play_status != ESP_AVRC_PLAYBACK_ERROR) {
+        playback.playing = param->play_status_rsp.play_status == ESP_AVRC_PLAYBACK_PLAYING;
+    }
+    taskEXIT_CRITICAL(&playback_lock);
+    if (changed_track) {
+        bt_speaker_request_metadata();
+    }
+}
+
+static void queue_track_check(const uint8_t *id)
+{
+    static const uint8_t no_track[] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    static const uint8_t no_id[sizeof(no_track)];
+    if (id && memcmp(id, no_id, sizeof(no_id)) && memcmp(id, no_track, sizeof(no_track))) {
+        track_id_changed |= track_id_known && memcmp(last_track_id, id, sizeof(last_track_id));
+        memcpy(last_track_id, id, sizeof(last_track_id));
+        track_id_known = true;
+    }
+    track_change_pending = true;
+    bt_speaker_request_progress();
+}
+
+static void register_track_notification(void)
+{
+    track_notifications = esp_avrc_ct_send_register_notification_cmd(TRACK_NOTIFICATION_LABEL,
+                                                                     ESP_AVRC_RN_TRACK_CHANGE, 0) == ESP_OK;
 }
 
 static void on_metadata_event(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param)
@@ -90,25 +313,56 @@ static void on_metadata_event(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param
     switch (event) {
     case ESP_AVRC_CT_CONNECTION_STATE_EVT:
         atomic_store(&metadata_connected, param->conn_stat.connected);
+        track_notifications = false;
+        track_change_pending = false;
+        track_id_changed = false;
+        track_id_known = false;
+        taskENTER_CRITICAL(&playback_lock);
+        metadata_query.requested = 0;
+        taskEXIT_CRITICAL(&playback_lock);
         if (param->conn_stat.connected) {
             ESP_LOGI(TAG, "AVRCP track metadata connected");
-            bt_speaker_request_metadata();
-        } else {
-            atomic_store(&metadata_log_requested, false);
+            start_track();
+            esp_avrc_ct_send_get_rn_capabilities_cmd(next_transaction_label());
         }
         break;
     case ESP_AVRC_CT_METADATA_RSP_EVT:
-        if (param->meta_rsp.attr_text && param->meta_rsp.attr_length >= 0) {
-            bool report = true;
-            if (param->meta_rsp.attr_id == ESP_AVRC_MD_ATTR_TITLE) {
-                const bool requested = atomic_exchange(&metadata_log_requested, false);
-                report = store_title(param->meta_rsp.attr_text, param->meta_rsp.attr_length) || requested;
-            }
-            if (report) {
-                const int length = param->meta_rsp.attr_length < BT_SPEAKER_TEXT_BYTES
-                                   ? param->meta_rsp.attr_length : BT_SPEAKER_TEXT_BYTES - 1;
-                ESP_LOGI(TAG, "Track metadata %u: %.*s", param->meta_rsp.attr_id, length,
-                         (const char *)param->meta_rsp.attr_text);
+        if (param->meta_rsp.attr_text && param->meta_rsp.attr_length >= 0 &&
+                store_metadata(param->meta_rsp.attr_id, param->meta_rsp.attr_text, param->meta_rsp.attr_length)) {
+            const int length = param->meta_rsp.attr_length < BT_SPEAKER_TEXT_BYTES
+                               ? param->meta_rsp.attr_length : BT_SPEAKER_TEXT_BYTES - 1;
+            ESP_LOGI(TAG, "Track metadata %u: %.*s", param->meta_rsp.attr_id, length,
+                     (const char *)param->meta_rsp.attr_text);
+        }
+        break;
+    case ESP_AVRC_CT_PLAY_STATUS_RSP_EVT:
+        store_position(param);
+        break;
+    case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT:
+        if (esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST,
+                &param->get_rn_caps_rsp.evt_set, ESP_AVRC_RN_TRACK_CHANGE)) {
+            register_track_notification();
+        }
+        break;
+    case ESP_AVRC_CT_CHANGE_NOTIFY_EVT:
+        if (param->change_ntf.event_id == ESP_AVRC_RN_TRACK_CHANGE) {
+            queue_track_check(param->change_ntf.event_parameter.elm_id);
+            register_track_notification();
+        }
+        break;
+    case ESP_AVRC_CT_PASSTHROUGH_RSP_EVT:
+        if (param->psth_rsp.key_state == ESP_AVRC_PT_CMD_STATE_RELEASED) {
+            if (param->psth_rsp.rsp_code == ESP_AVRC_RSP_ACCEPT) {
+                const bool is_track_key = param->psth_rsp.key_code == ESP_AVRC_PT_CMD_BACKWARD ||
+                                          param->psth_rsp.key_code == ESP_AVRC_PT_CMD_FORWARD;
+                if (is_track_key && !track_notifications) {
+                    queue_track_check(NULL);
+                } else {
+                    bt_speaker_request_progress();
+                }
+            } else {
+                ESP_LOGW(TAG, "Phone rejected media key 0x%02x (%u)",
+                         param->psth_rsp.key_code, param->psth_rsp.rsp_code);
             }
         }
         break;
@@ -258,14 +512,18 @@ static void on_audio_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
         update_stream();
         break;
     }
-    case ESP_A2D_AUDIO_STATE_EVT:
+    case ESP_A2D_AUDIO_STATE_EVT: {
         streaming = param->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED;
+        const uint32_t now = playback_clock_ms();
         taskENTER_CRITICAL(&playback_lock);
+        playback.position_ms = position_at(&playback, now - position_updated_ms);
+        position_updated_ms = now;
         playback.playing = streaming;
         taskEXIT_CRITICAL(&playback_lock);
         update_stream();
         ESP_LOGI(TAG, "Bluetooth playback %s", streaming ? "started" : "paused");
         break;
+    }
     default:
         break;
     }
