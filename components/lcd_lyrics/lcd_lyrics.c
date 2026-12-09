@@ -35,7 +35,7 @@
 #define LCD_MIN_SLEEP_MS 2
 #define LCD_MAX_SLEEP_MS 10
 #define TITLE_POLL_MS 700
-#define TRACK_METADATA_RETRY_MS 3000
+#define TRACK_METADATA_POLL_MS 1500
 #define PROGRESS_POLL_MS 2000
 #define PLAYER_UPDATE_MS 50
 #define SECONDS_PER_DAY 86400U
@@ -234,7 +234,7 @@ void lcd_lyrics_task(void *arg)
     int displayed_volume = iis_audio_get_volume();
     uint32_t last_ui_update = lv_tick_get() - PLAYER_UPDATE_MS;
     uint32_t last_title_request = 0;
-    uint32_t last_track_request = lv_tick_get() - TRACK_METADATA_RETRY_MS;
+    uint32_t last_track_request = lv_tick_get() - TRACK_METADATA_POLL_MS;
     uint32_t last_progress_request = 0;
     bool was_connected = false;
     bool was_playing = false;
@@ -247,9 +247,12 @@ void lcd_lyrics_task(void *arg)
             const char *next = "";
             const bool has_timed_lyrics = lcd_lrc_get_lines(&lrc, LRC_PATH, &player, &current, &next);
             const bool needs_track_info = !player.title[0] || !player.artist[0];
-            if (player.connected && needs_track_info && now - last_track_request >= TRACK_METADATA_RETRY_MS) {
-                last_track_request = now;
-                bt_speaker_request_metadata();
+            if (player.connected && (player.playing || needs_track_info) &&
+                    now - last_track_request >= TRACK_METADATA_POLL_MS) {
+                if (bt_speaker_request_metadata() == ESP_OK) {
+                    last_track_request = now;
+                    last_title_request = now;
+                }
             } else if (player.playing && !has_timed_lyrics &&
                        (!was_playing || now - last_title_request >= TITLE_POLL_MS)) {
                 last_title_request = now;

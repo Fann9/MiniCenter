@@ -31,6 +31,7 @@ typedef enum {
 esp_err_t bt_speaker_start(void);
 void bt_speaker_notify_volume_changed(void);
 esp_err_t bt_speaker_request_metadata(void);
+esp_err_t bt_speaker_report_metadata(void);
 esp_err_t bt_speaker_request_title(void);
 esp_err_t bt_speaker_request_progress(void);
 esp_err_t bt_speaker_send_control(bt_speaker_control_t control);

@@ -183,7 +183,7 @@ static bool handle_serial_command(const uint8_t *line, size_t length)
         const bt_speaker_playback_t player = bt_speaker_get_playback();
         uart_sendf("LCD track: %s | artist: %s\r\n", player.title[0] ? player.title : "--",
                    player.artist[0] ? player.artist : "--");
-        const esp_err_t err = bt_speaker_request_metadata();
+        const esp_err_t err = bt_speaker_report_metadata();
         if (err != ESP_OK) {
             uart_sendf("Track metadata unavailable (%s)\r\n", esp_err_to_name(err));
         }
