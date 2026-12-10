@@ -27,6 +27,10 @@ typedef struct {
     bool meter_connected;
     bool meter_playing;
     unsigned active_lyric;
+    int32_t lyric_out_start_y;
+    int32_t lyric_in_start_y;
+    lv_opa_t lyric_out_start_opacity;
+    lv_opa_t lyric_in_start_opacity;
     unsigned popup_kind;
     int32_t popup_opacity;
     uint32_t track_generation;

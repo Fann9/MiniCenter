@@ -34,7 +34,7 @@
 #define LCD_REFR_PERIOD_MS 16
 #define LCD_MIN_SLEEP_MS 2
 #define LCD_MAX_SLEEP_MS 10
-#define TITLE_POLL_MS 700
+#define LIVE_METADATA_POLL_MS 700
 #define TRACK_METADATA_POLL_MS 1500
 #define PROGRESS_POLL_MS 2000
 #define PLAYER_UPDATE_MS 50
@@ -112,6 +112,12 @@ static void align_redraw_area(lv_event_t *event)
     lv_area_t *area = lv_event_get_param(event);
     area->x1 &= ~1;
     area->x2 |= 1;
+}
+
+static void refresh_animations(lv_event_t *event)
+{
+    // Draw using animation positions for this frame, even if their timer has not run yet.
+    lv_anim_refr_now();
 }
 
 static bool IRAM_ATTR on_dma_done(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t *event, void *ctx)
@@ -207,6 +213,7 @@ void lcd_lyrics_task(void *arg)
     lv_display_set_color_format(display, LV_COLOR_FORMAT_RGB565);
     lv_display_set_buffers(display, strip_a, strip_b, LCD_STRIP_BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_add_event_cb(display, align_redraw_area, LV_EVENT_INVALIDATE_AREA, NULL);
+    lv_display_add_event_cb(display, refresh_animations, LV_EVENT_REFR_START, NULL);
     lv_display_set_flush_cb(display, flush_pixels);
     lv_display_set_flush_wait_cb(display, wait_for_flush);
     lv_timer_set_period(lv_display_get_refr_timer(display), LCD_REFR_PERIOD_MS);
@@ -233,7 +240,6 @@ void lcd_lyrics_task(void *arg)
 
     int displayed_volume = iis_audio_get_volume();
     uint32_t last_ui_update = lv_tick_get() - PLAYER_UPDATE_MS;
-    uint32_t last_title_request = 0;
     uint32_t last_track_request = lv_tick_get() - TRACK_METADATA_POLL_MS;
     uint32_t last_progress_request = 0;
     bool was_connected = false;
@@ -246,17 +252,14 @@ void lcd_lyrics_task(void *arg)
             const char *current = player.text;
             const char *next = "";
             const bool has_timed_lyrics = lcd_lrc_get_lines(&lrc, LRC_PATH, &player, &current, &next);
-            const bool needs_track_info = !player.title[0] || !player.artist[0];
-            if (player.connected && (player.playing || needs_track_info) &&
-                    now - last_track_request >= TRACK_METADATA_POLL_MS) {
+            const uint32_t metadata_interval = player.playing && !has_timed_lyrics ?
+                                               LIVE_METADATA_POLL_MS : TRACK_METADATA_POLL_MS;
+            if (player.connected && (player.playing || !player.artist[0]) &&
+                    (!was_connected || (player.playing && !was_playing) ||
+                     now - last_track_request >= metadata_interval)) {
                 if (bt_speaker_request_metadata() == ESP_OK) {
                     last_track_request = now;
-                    last_title_request = now;
                 }
-            } else if (player.playing && !has_timed_lyrics &&
-                       (!was_playing || now - last_title_request >= TITLE_POLL_MS)) {
-                last_title_request = now;
-                bt_speaker_request_title();
             }
             if (player.connected && (!was_connected || was_playing != player.playing ||
                     now - last_progress_request >= PROGRESS_POLL_MS)) {
