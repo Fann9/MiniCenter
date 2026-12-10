@@ -17,6 +17,8 @@
 #define LYRIC_WIDTH 294
 #define LYRIC_TRANSITION_MS 280
 #define LYRIC_TRANSITION_STEPS 1024
+#define HEADING_SCROLL_PX_PER_SECOND 30
+#define HEADING_SCROLL_PAUSE_MS 5000
 #define METER_BOTTOM_Y 46
 #define METER_MAX_HEIGHT 12
 #define METER_HEIGHT_STEPS 16
@@ -24,6 +26,19 @@
 #define POPUP_HOLD_MS 1400
 
 enum { POPUP_NONE, POPUP_NOTICE, POPUP_VOLUME, POPUP_SEEK };
+
+static const lv_anim_t horizontal_scroll = {
+    .act_time = -400,
+    .reverse_delay = 500,
+    .repeat_delay = 500,
+    .repeat_cnt = LV_ANIM_REPEAT_INFINITE,
+};
+
+static const lv_anim_t heading_scroll = {
+    .act_time = -400,
+    .repeat_delay = HEADING_SCROLL_PAUSE_MS,
+    .repeat_cnt = LV_ANIM_REPEAT_INFINITE,
+};
 
 LV_FONT_DECLARE(lcd_lyrics_font);
 LV_FONT_DECLARE(lcd_title_font);
@@ -340,6 +355,29 @@ static void update_meter(lcd_player_page_t *page, bool connected, bool playing)
     }
 }
 
+static void copy_one_line(char *output, size_t capacity, const char *text)
+{
+    const size_t length = strnlen(text, capacity - 1);
+    for (size_t i = 0; i < length; ++i) {
+        output[i] = text[i] == '\n' || text[i] == '\r' ? ' ' : text[i];
+    }
+    output[length] = '\0';
+}
+
+static void set_heading_text(lv_obj_t *label, const char *text, int width, int text_width)
+{
+    lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_width(label, width);
+    lv_label_set_text(label, text);
+    if (text_width > width) {
+        const lv_font_t *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+        const int gap = lv_font_get_glyph_width(font, ' ', ' ') * LV_LABEL_WAIT_CHAR_COUNT;
+        const uint32_t duration = lv_anim_speed_to_time(HEADING_SCROLL_PX_PER_SECOND, 0, text_width + gap);
+        lv_obj_set_style_anim_duration(label, duration, LV_PART_MAIN);
+        lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    }
+}
+
 static void set_track_heading(lcd_player_page_t *page, const char *title, const char *artist)
 {
     if (strcmp(page->heading, title) == 0 && strcmp(page->artist_text, artist) == 0) {
@@ -347,14 +385,18 @@ static void set_track_heading(lcd_player_page_t *page, const char *title, const 
     }
     strcpy(page->heading, title);
     strcpy(page->artist_text, artist);
+    char title_line[BT_SPEAKER_TRACK_BYTES];
+    copy_one_line(title_line, sizeof(title_line), title);
     lv_point_t size;
-    lv_text_get_size(&size, title, &lcd_title_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    lv_text_get_size(&size, title_line, &lcd_title_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
     const int width = LV_CLAMP(1, size.x, artist[0] ? 165 : 251);
-    lv_obj_set_width(page->track, width);
-    lv_label_set_text(page->track, title);
+    set_heading_text(page->track, title_line, width, size.x);
+
+    char artist_line[BT_SPEAKER_TRACK_BYTES];
+    copy_one_line(artist_line, sizeof(artist_line), artist);
+    lv_text_get_size(&size, artist_line, &lcd_artist_font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
     lv_obj_set_pos(page->artist, 30 + width + 7, 34);
-    lv_obj_set_width(page->artist, LV_MAX(1, 244 - width));
-    lv_label_set_text(page->artist, artist);
+    set_heading_text(page->artist, artist_line, LV_MAX(1, 244 - width), size.x);
 }
 
 static int32_t interpolate_lyric(int32_t from, int32_t to, int32_t progress)
@@ -369,42 +411,50 @@ static void lyric_transition(void *context, int32_t progress)
     lv_obj_t *current = page->lyric_lines[page->active_lyric];
     lv_obj_t *next = page->lyric_lines[(page->active_lyric + 1) % 3];
     const int outgoing_end = LYRIC_UPPER_Y - (LYRIC_LOWER_Y - LYRIC_UPPER_Y);
-    lv_obj_set_y(outgoing, interpolate_lyric(page->lyric_out_start_y, outgoing_end, progress));
+    lv_obj_set_y(page->lyric_viewports[(page->active_lyric + 2) % 3],
+                 interpolate_lyric(page->lyric_out_start_y, outgoing_end, progress));
     text_opacity(outgoing, interpolate_lyric(page->lyric_out_start_opacity, LV_OPA_TRANSP, progress));
-    lv_obj_set_y(current, interpolate_lyric(page->lyric_in_start_y, LYRIC_UPPER_Y, progress));
+    lv_obj_set_y(page->lyric_viewports[page->active_lyric],
+                 interpolate_lyric(page->lyric_in_start_y, LYRIC_UPPER_Y, progress));
     text_opacity(current, interpolate_lyric(page->lyric_in_start_opacity, LV_OPA_COVER, progress));
-    lv_obj_set_y(next, interpolate_lyric(LYRIC_LOWER_Y + 6, LYRIC_LOWER_Y, progress));
+    lv_obj_set_y(page->lyric_viewports[(page->active_lyric + 1) % 3],
+                 interpolate_lyric(LYRIC_LOWER_Y + 6, LYRIC_LOWER_Y, progress));
     text_opacity(next, interpolate_lyric(LV_OPA_TRANSP, LV_OPA_COVER, progress));
     if (progress == LYRIC_TRANSITION_STEPS) {
-        lv_obj_add_flag(outgoing, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(page->lyric_viewports[(page->active_lyric + 2) % 3], LV_OBJ_FLAG_HIDDEN);
+        lv_anim_delete(outgoing, NULL);
+        lv_label_set_long_mode(current, LV_LABEL_LONG_MODE_SCROLL);
+        lv_label_set_long_mode(next, LV_LABEL_LONG_MODE_SCROLL);
     }
 }
 
-static void set_lyric_row(lv_obj_t *line, const char *text, bool active)
+static void set_lyric_row(lcd_player_page_t *page, unsigned index, const char *text, bool active)
 {
+    lv_obj_t *viewport = page->lyric_viewports[index];
+    lv_obj_t *line = page->lyric_lines[index];
     const lv_font_t *font = active ? &lcd_lyrics_font : &lcd_title_font;
+    char single_line[BT_SPEAKER_TEXT_BYTES];
+    copy_one_line(single_line, sizeof(single_line), text);
     lv_point_t size;
-    lv_text_get_size(&size, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
-    if (active && size.x > LYRIC_WIDTH) {
-        font = &lcd_title_font;
-        lv_text_get_size(&size, text, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
-    }
+    lv_text_get_size(&size, single_line, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
 
-    // Keep each label only as wide as its text so moving it redraws fewer LCD pixels.
+    // Move the clipping viewport vertically without restarting the label's horizontal scroll.
     const int width = LV_CLAMP(2, size.x, LYRIC_WIDTH);
+    lv_label_set_long_mode(line, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_width(viewport, width);
+    lv_obj_set_x(viewport, (LYRIC_WIDTH - width) / 2);
     lv_obj_set_width(line, width);
-    lv_obj_set_x(line, (LYRIC_WIDTH - width) / 2);
     lv_obj_set_style_text_font(line, font, LV_PART_MAIN);
+    lv_obj_set_style_text_align(line, size.x > LYRIC_WIDTH ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_set_style_text_color(line, lv_color_hex(active ? TEXT_COLOR : PREVIOUS_COLOR), LV_PART_MAIN);
-    lv_label_set_text(line, text);
-    lv_obj_set_flag(line, LV_OBJ_FLAG_HIDDEN, !text[0]);
+    lv_label_set_text(line, single_line);
+    lv_obj_set_flag(viewport, LV_OBJ_FLAG_HIDDEN, !single_line[0]);
 }
 
 static void set_next_lyric(lcd_player_page_t *page, const char *next)
 {
-    lv_obj_t *line = page->lyric_lines[(page->active_lyric + 1) % 3];
     strcpy(page->next_lyric, next);
-    set_lyric_row(line, next, false);
+    set_lyric_row(page, (page->active_lyric + 1) % 3, next, false);
 }
 
 static void set_lyrics(lcd_player_page_t *page, const char *lyric, const char *next, bool has_lyric)
@@ -413,9 +463,11 @@ static void set_lyrics(lcd_player_page_t *page, const char *lyric, const char *n
         if (strcmp(page->next_lyric, next) != 0) {
             set_next_lyric(page, next);
             if (!lv_anim_get(page, lyric_transition)) {
-                lv_obj_t *line = page->lyric_lines[(page->active_lyric + 1) % 3];
-                lv_obj_set_y(line, LYRIC_LOWER_Y);
+                const unsigned upcoming = (page->active_lyric + 1) % 3;
+                lv_obj_t *line = page->lyric_lines[upcoming];
+                lv_obj_set_y(page->lyric_viewports[upcoming], LYRIC_LOWER_Y);
                 text_opacity(line, LV_OPA_COVER);
+                lv_label_set_long_mode(line, LV_LABEL_LONG_MODE_SCROLL);
             }
         }
         return;
@@ -426,34 +478,43 @@ static void set_lyrics(lcd_player_page_t *page, const char *lyric, const char *n
     if (!promote) {
         page->active_lyric = 0;
         for (unsigned i = 0; i < 3; ++i) {
-            lv_obj_add_flag(page->lyric_lines[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(page->lyric_viewports[i], LV_OBJ_FLAG_HIDDEN);
+            lv_anim_delete(page->lyric_lines[i], NULL);
         }
     } else {
         lv_obj_t *outgoing = page->lyric_lines[page->active_lyric];
+        lv_anim_t *scroll = lv_anim_get(outgoing, NULL);
+        if (scroll) {
+            lv_anim_pause(scroll);
+        }
         lv_obj_set_style_text_color(outgoing, lv_color_hex(PREVIOUS_COLOR), LV_PART_MAIN);
-        page->lyric_out_start_y = lv_obj_get_style_y(outgoing, LV_PART_MAIN);
+        page->lyric_out_start_y = lv_obj_get_style_y(page->lyric_viewports[page->active_lyric], LV_PART_MAIN);
         page->lyric_out_start_opacity = lv_obj_get_style_text_opa(outgoing, LV_PART_MAIN);
         page->active_lyric = (page->active_lyric + 1) % 3;
     }
 
     lv_obj_t *current = page->lyric_lines[page->active_lyric];
+    lv_obj_t *viewport = page->lyric_viewports[page->active_lyric];
     const bool had_next = promote && !strcmp(page->next_lyric, lyric);
-    page->lyric_in_start_y = had_next ? lv_obj_get_style_y(current, LV_PART_MAIN) : LYRIC_LOWER_Y;
+    page->lyric_in_start_y = had_next ? lv_obj_get_style_y(viewport, LV_PART_MAIN) : LYRIC_LOWER_Y;
     page->lyric_in_start_opacity = had_next ?
         LV_MIN(LV_OPA_80, lv_obj_get_style_text_opa(current, LV_PART_MAIN)) : LV_OPA_20;
     strcpy(page->lyric, lyric);
     page->has_lyric = has_lyric;
-    set_lyric_row(current, lyric, true);
+    set_lyric_row(page, page->active_lyric, lyric, true);
     set_next_lyric(page, next);
     if (promote) {
         animate(page, lyric_transition, 0, LYRIC_TRANSITION_STEPS, LYRIC_TRANSITION_MS,
                 lv_anim_path_ease_in_out, NULL);
     } else {
-        lv_obj_set_y(current, LYRIC_UPPER_Y);
+        lv_obj_set_y(viewport, LYRIC_UPPER_Y);
         text_opacity(current, LV_OPA_COVER);
-        lv_obj_t *line = page->lyric_lines[(page->active_lyric + 1) % 3];
-        lv_obj_set_y(line, LYRIC_LOWER_Y);
+        lv_label_set_long_mode(current, LV_LABEL_LONG_MODE_SCROLL);
+        const unsigned upcoming = (page->active_lyric + 1) % 3;
+        lv_obj_t *line = page->lyric_lines[upcoming];
+        lv_obj_set_y(page->lyric_viewports[upcoming], LYRIC_LOWER_Y);
         text_opacity(line, LV_OPA_COVER);
+        lv_label_set_long_mode(line, LV_LABEL_LONG_MODE_SCROLL);
     }
 }
 
@@ -549,11 +610,11 @@ void lcd_player_page_init(lcd_player_page_t *page, lv_obj_t *screen)
     page->bluetooth = make_icon(screen, &bluetooth, CONNECTED_COLOR, 14, 35);
     page->track = make_label(screen, &lcd_title_font, TEXT_COLOR);
     lv_obj_set_size(page->track, 251, 21);
-    lv_label_set_long_mode(page->track, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_anim(page->track, &heading_scroll, LV_PART_MAIN);
     lv_obj_set_pos(page->track, 30, 30);
     page->artist = make_label(screen, &lcd_artist_font, SUBTLE_COLOR);
     lv_obj_set_height(page->artist, 16);
-    lv_label_set_long_mode(page->artist, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_anim(page->artist, &heading_scroll, LV_PART_MAIN);
 
     for (unsigned i = 0; i < 3; ++i) {
         lv_obj_t *bar = lv_obj_create(screen);
@@ -573,12 +634,17 @@ void lcd_player_page_init(lcd_player_page_t *page, lv_obj_t *screen)
     lv_obj_set_pos(lyric_view, 13, 51);
     lv_obj_set_size(lyric_view, LYRIC_WIDTH, 90);
     for (unsigned i = 0; i < 3; ++i) {
-        lv_obj_t *line = make_label(lyric_view, &lcd_lyrics_font, TEXT_COLOR);
+        lv_obj_t *viewport = lv_obj_create(lyric_view);
+        lv_obj_remove_style_all(viewport);
+        lv_obj_remove_flag(viewport, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(viewport, LYRIC_WIDTH, LYRIC_ROW_HEIGHT);
+        lv_obj_set_pos(viewport, 0, LYRIC_UPPER_Y);
+        page->lyric_viewports[i] = viewport;
+        lv_obj_t *line = make_label(viewport, &lcd_lyrics_font, TEXT_COLOR);
         page->lyric_lines[i] = line;
         lv_obj_set_size(line, LYRIC_WIDTH, LYRIC_ROW_HEIGHT);
-        lv_obj_set_style_text_align(line, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_label_set_long_mode(line, LV_LABEL_LONG_DOT);
-        lv_obj_set_pos(line, 0, LYRIC_UPPER_Y);
+        lv_obj_set_style_anim(line, &horizontal_scroll, LV_PART_MAIN);
+        lv_obj_set_style_anim_duration(line, lv_anim_speed_clamped(72, 300, 6500), LV_PART_MAIN);
     }
 
     page->progress = make_bar(screen, 294);

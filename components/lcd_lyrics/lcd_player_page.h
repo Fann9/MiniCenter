@@ -14,6 +14,7 @@ typedef struct {
     lv_obj_t *artist;
     lv_obj_t *meter[3];
     int32_t meter_height[3];
+    lv_obj_t *lyric_viewports[3];
     lv_obj_t *lyric_lines[3];
     lv_obj_t *progress;
     lv_obj_t *timing;
