@@ -13,6 +13,7 @@ typedef struct {
     bool connected;
     bool playing;
     bool position_known;
+    bool metadata_retry_due;
     uint32_t position_ms;
     uint32_t duration_ms;
     uint32_t track_generation;

@@ -21,11 +21,15 @@
 #define AVRCP_VOLUME_MAX 127
 #define TRACK_NOTIFICATION_LABEL 13
 #define METADATA_TIMEOUT_MS 1000
+#define METADATA_PARTIAL_TIMEOUT_MS 120
+#define METADATA_RETRY_MS 200
+#define METADATA_BURST_MS 1500
 #define TRACK_METADATA_FIELDS (ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST | ESP_AVRC_MD_ATTR_ALBUM)
 #define SEEK_THRESHOLD_MS 4000
 #define TRACK_START_MS 2500
 #define TRACK_DURATION_TOLERANCE_MS 1000
 #define TRACK_RESTART_TOLERANCE_MS 1000
+#define TRACK_RAPID_RESTART_MS 300
 #define TRACK_METADATA_SETTLE_MS 700
 #define TRACK_METADATA_WINDOW_MS 5000
 #define TRACK_TITLE_CAPTURE_MS 4000
@@ -47,10 +51,11 @@ static uint8_t last_track_id[8];
 static portMUX_TYPE playback_lock = portMUX_INITIALIZER_UNLOCKED;
 static bt_speaker_playback_t playback;
 static uint32_t position_updated_ms;
+static uint32_t lyric_received_ms;
 static char track_album[BT_SPEAKER_TRACK_BYTES];
 static bool track_metadata_known;
 static bool awaiting_track_metadata;
-static bool track_change_has_new_id;
+static bool track_boundary_confirmed;
 static uint32_t track_change_ms;
 static char previous_track_lyric[BT_SPEAKER_TEXT_BYTES];
 static bool track_just_confirmed;
@@ -68,6 +73,7 @@ static struct {
     uint8_t label;
     uint32_t number;
     uint32_t sent_at;
+    uint32_t last_field_at;
     uint32_t track_generation;
     char title[BT_SPEAKER_TEXT_BYTES];
     char artist[BT_SPEAKER_TRACK_BYTES];
@@ -123,7 +129,12 @@ esp_err_t bt_speaker_request_metadata(void)
     metadata_trace_t timed_out = {0};
     taskENTER_CRITICAL(&playback_lock);
     // Bluedroid delivers individual fields without the request label. Keep only one query in flight.
-    if (metadata_query.requested && now - metadata_query.sent_at < METADATA_TIMEOUT_MS) {
+    // Bluedroid dispatches all fields of one response together. After a partial
+    // reply, allow a short quiet interval instead of waiting a full second.
+    const bool still_waiting = metadata_query.received ?
+        now - metadata_query.last_field_at < METADATA_PARTIAL_TIMEOUT_MS :
+        now - metadata_query.sent_at < METADATA_TIMEOUT_MS;
+    if (metadata_query.requested && still_waiting) {
         taskEXIT_CRITICAL(&playback_lock);
         return ESP_ERR_NOT_FINISHED;
     }
@@ -154,9 +165,15 @@ esp_err_t bt_speaker_request_metadata(void)
 
 bt_speaker_playback_t bt_speaker_get_playback(void)
 {
+    const uint32_t now = playback_clock_ms();
     taskENTER_CRITICAL(&playback_lock);
     bt_speaker_playback_t result = playback;
     const uint32_t updated_ms = position_updated_ms;
+    // The phone may replace the real title with a lyric before the next regular poll.
+    const bool capturing = (!track_metadata_known || awaiting_track_metadata) &&
+                           now - track_change_ms < METADATA_BURST_MS;
+    const bool confirming = title_candidate.title[0] && now - title_candidate.first_seen_ms < METADATA_BURST_MS;
+    result.metadata_retry_due = (capturing || confirming) && now - metadata_query.sent_at >= METADATA_RETRY_MS;
     taskEXIT_CRITICAL(&playback_lock);
     result.position_ms = position_at(&result, playback_clock_ms() - updated_ms);
     return result;
@@ -223,6 +240,7 @@ static void store_lyric(const char *line, const char *short_line, uint32_t now)
         return;
     }
     strcpy(playback.text, line);
+    lyric_received_ms = now;
 }
 
 static bool is_lyric_credit(const char *text)
@@ -249,6 +267,14 @@ static bool is_lyric_credit(const char *text)
     return false;
 }
 
+static void remember_title(const char *title, const char *artist, const char *album, uint32_t now)
+{
+    copy_metadata(title_candidate.title, sizeof(title_candidate.title), (const uint8_t *)title, strlen(title));
+    strcpy(title_candidate.artist, artist);
+    strcpy(title_candidate.album, album);
+    title_candidate.first_seen_ms = now;
+}
+
 static void publish_track(const char *title, const char *artist, const char *album, uint32_t now)
 {
     if (track_metadata_known) {
@@ -263,26 +289,38 @@ static void publish_track(const char *title, const char *artist, const char *alb
     playback.text[0] = '\0';
     title_candidate.title[0] = '\0';
     awaiting_track_metadata = false;
-    track_change_has_new_id = false;
+    track_boundary_confirmed = false;
 }
 
 // The caller holds playback_lock. Title can contain a live lyric even in a full reply.
 static const char *apply_track_metadata(uint32_t now, bool *check_progress)
 {
-    char title[BT_SPEAKER_TRACK_BYTES];
-    copy_metadata(title, sizeof(title), (const uint8_t *)metadata_query.title, strlen(metadata_query.title));
-    if (!title[0]) {
-        return "empty-title-field";
-    }
-
     const char *artist = metadata_query.received & ESP_AVRC_MD_ATTR_ARTIST ? metadata_query.artist : "";
     const char *album = metadata_query.received & ESP_AVRC_MD_ATTR_ALBUM ? metadata_query.album : "";
     const bool artist_changed = playback.artist[0] && artist[0] && strcmp(playback.artist, artist);
     const bool album_changed = track_album[0] && album[0] && strcmp(track_album, album);
     const bool identity_changed = artist_changed || album_changed;
     const bool waiting = waiting_for_track(now);
-    const bool new_id = waiting && track_change_has_new_id;
-    const bool initial = !track_metadata_known && (artist[0] || album[0]);
+    // A later response may supply only the artist or album missing from this song.
+    if (track_metadata_known && !waiting && !identity_changed) {
+        if (!playback.artist[0] && artist[0]) {
+            strcpy(playback.artist, artist);
+        }
+        if (!track_album[0] && album[0]) {
+            strcpy(track_album, album);
+        }
+    }
+    if (!(metadata_query.received & ESP_AVRC_MD_ATTR_TITLE)) {
+        return "no-title-field";
+    }
+    char title[BT_SPEAKER_TRACK_BYTES];
+    copy_metadata(title, sizeof(title), (const uint8_t *)metadata_query.title, strlen(metadata_query.title));
+    if (!title[0]) {
+        return "empty-title-field";
+    }
+
+    const bool boundary = waiting && track_boundary_confirmed;
+    const bool initial = !track_metadata_known;
     const bool credit = is_lyric_credit(metadata_query.title);
     const bool near_start = playback.position_known &&
                             position_at(&playback, now - position_updated_ms) <= TRACK_TITLE_CAPTURE_MS;
@@ -291,15 +329,13 @@ static const char *apply_track_metadata(uint32_t now, bool *check_progress)
     const bool heading_recent = track_just_confirmed && now - track_confirmed_ms < TRACK_START_MS;
     const bool identity_confirms_boundary = identity_changed && !heading_recent &&
                                             (waiting || (artist_changed && album_changed));
-    const bool can_confirm_track = initial || new_id || identity_confirms_boundary;
+    const bool can_confirm_track = initial || boundary || identity_confirms_boundary;
 
+    if (same_title && artist_changed && !album_changed && !waiting) {
+        strcpy(playback.artist, artist);
+        return "updated-artist";
+    }
     if (same_title && !identity_changed) {
-        if (artist[0]) {
-            strcpy(playback.artist, artist);
-        }
-        if (album[0]) {
-            strcpy(track_album, album);
-        }
         return "known-title";
     }
 
@@ -308,18 +344,28 @@ static const char *apply_track_metadata(uint32_t now, bool *check_progress)
     }
 
     // Treat identity changes as evidence of a boundary, never as proof that its title field is a song name.
-    if (initial || identity_changed || new_id) {
+    if (initial || identity_changed || boundary) {
         const bool same_candidate_identity = title_candidate.title[0] &&
             now - title_candidate.first_seen_ms <= TRACK_TITLE_CONFIRM_MS &&
-            !strcmp(title_candidate.artist, artist) && !strcmp(title_candidate.album, album);
-        const bool capture_window = near_start || !playback.position_known || new_id;
+            (!artist[0] || !title_candidate.artist[0] || !strcmp(title_candidate.artist, artist)) &&
+            (!album[0] || !title_candidate.album[0] || !strcmp(title_candidate.album, album));
+        const bool capture_window = near_start || !playback.position_known || boundary;
+        // Only combine complementary replies when the title repeats or a credit follows it.
+        if (same_candidate_identity && (credit || !strcmp(title_candidate.title, title))) {
+            if (!artist[0]) {
+                artist = title_candidate.artist;
+            }
+            if (!album[0]) {
+                album = title_candidate.album;
+            }
+        }
         if (credit) {
             if (can_confirm_track && same_candidate_identity && (capture_window || (artist_changed && album_changed))) {
                 publish_track(title_candidate.title, artist, album, now);
                 store_lyric(metadata_query.title, title, now);
                 return "confirmed-before-credit";
             }
-            if (can_confirm_track && (initial || new_id || near_start || (artist_changed && album_changed))) {
+            if (can_confirm_track && (initial || boundary || near_start || (artist_changed && album_changed))) {
                 publish_track("", artist, album, now);
                 store_lyric(metadata_query.title, title, now);
                 return "new-track-title-unknown";
@@ -328,19 +374,18 @@ static const char *apply_track_metadata(uint32_t now, bool *check_progress)
                    !strcmp(title_candidate.title, title)) {
             publish_track(title, artist, album, now);
             return "confirmed-repeated-title";
-        } else if (!credit && !same_title && (capture_window || (artist_changed && album_changed))) {
+        } else if (!same_title && (capture_window || (artist_changed && album_changed))) {
             if (!same_candidate_identity || strcmp(title_candidate.title, title)) {
-                strcpy(title_candidate.title, title);
-                strcpy(title_candidate.artist, artist);
-                strcpy(title_candidate.album, album);
-                title_candidate.first_seen_ms = now;
+                remember_title(title, artist, album, now);
                 *check_progress = true;
             }
             return "title-candidate";
+        } else if (initial && artist[0]) {
+            // On a mid-song connection the title field may already be a live lyric.
+            publish_track("", artist, album, now);
+            store_lyric(metadata_query.title, title, now);
+            return "joined-mid-track";
         }
-    } else if (track_metadata_known && !playback.artist[0] && artist[0] && album[0] &&
-               track_album[0] && !strcmp(track_album, album)) {
-        strcpy(playback.artist, artist);
     }
     store_lyric(metadata_query.title, title, now);
     return credit ? "credit-as-lyric" : "lyric-heading-held";
@@ -349,9 +394,8 @@ static const char *apply_track_metadata(uint32_t now, bool *check_progress)
 static metadata_trace_t finish_metadata_query(uint32_t now)
 {
     metadata_trace_t trace = {.query = metadata_query.number, .received = metadata_query.received,
-                              .decision = "no-title-field"};
-    if ((metadata_query.received & ESP_AVRC_MD_ATTR_TITLE) &&
-            metadata_query.track_generation == playback.track_generation) {
+                              .decision = "superseded-query"};
+    if (metadata_query.track_generation == playback.track_generation) {
         trace.decision = apply_track_metadata(now, &trace.check_progress);
     }
     metadata_query.requested = 0;
@@ -379,6 +423,7 @@ static metadata_trace_t store_metadata(uint8_t attribute, const uint8_t *source,
     }
 
     trace.query = metadata_query.number;
+    metadata_query.last_field_at = now;
     metadata_query.received |= attribute;
     const bool current_track = metadata_query.track_generation == playback.track_generation;
     if (current_track) {
@@ -397,7 +442,7 @@ static metadata_trace_t store_metadata(uint8_t attribute, const uint8_t *source,
     return trace;
 }
 
-static void reset_track(void)
+static void reset_track(uint32_t now)
 {
     ++playback.track_generation;
     playback.text[0] = '\0';
@@ -407,7 +452,8 @@ static void reset_track(void)
     title_candidate.title[0] = '\0';
     track_metadata_known = false;
     awaiting_track_metadata = false;
-    track_change_has_new_id = false;
+    track_boundary_confirmed = false;
+    track_change_ms = now;
     track_just_confirmed = false;
     playback.position_known = false;
     playback.position_ms = 0;
@@ -416,8 +462,9 @@ static void reset_track(void)
 
 static void start_track(void)
 {
+    const uint32_t now = playback_clock_ms();
     taskENTER_CRITICAL(&playback_lock);
-    reset_track();
+    reset_track(now);
     taskEXIT_CRITICAL(&playback_lock);
     bt_speaker_request_metadata();
     bt_speaker_request_progress();
@@ -441,21 +488,41 @@ static void store_position(const esp_avrc_ct_cb_param_t *param)
                                     expected >= received + TRACK_RESTART_TOLERANCE_MS;
     const bool new_id_at_restart = track_id_changed && received <= TRACK_START_MS &&
                                    (restarted || duration_changed || new_track_at_start);
+    const bool rapid_switch = duration_changed && track_change_pending && playback.position_known &&
+                              received <= TRACK_START_MS && expected >= received + TRACK_RAPID_RESTART_MS;
     const bool duration_switch = duration_changed && received <= TRACK_TITLE_CAPTURE_MS &&
-                                 (!playback.position_known || expected >= received + TRACK_RESTART_TOLERANCE_MS);
+                                 (!playback.position_known || expected >= received + TRACK_RESTART_TOLERANCE_MS ||
+                                  rapid_switch);
     const bool already_updated = track_just_confirmed && now - track_confirmed_ms < TRACK_START_MS;
-    const bool changed_track = track_metadata_known && !already_updated &&
+    // A late status response for the song just confirmed must not unlock its
+    // heading. A genuine second switch starts after the previous confirmation.
+    const bool switched_again = rapid_switch && now - track_confirmed_ms > received;
+    const bool changed_track = track_metadata_known && (!already_updated || switched_again) &&
                                (duration_switch || (track_change_pending && (restarted || new_id_at_restart)));
     track_change_pending = false;
     track_id_changed = false;
     if (changed_track) {
-        if (!waiting_for_track(now)) {
+        if (!waiting_for_track(now) || duration_switch || new_id_at_restart) {
             strcpy(previous_track_lyric, playback.text);
             awaiting_track_metadata = true;
-            track_change_has_new_id = false;
+            track_boundary_confirmed = false;
             track_change_ms = now;
         }
-        track_change_has_new_id |= new_id_at_restart;
+        // A different duration plus a restart also works for phones reporting a zero track ID.
+        track_boundary_confirmed |= new_id_at_restart || duration_switch;
+        if (track_boundary_confirmed) {
+            // A title can arrive before the status response, especially for two
+            // songs on the same album. Only reconsider text first seen since
+            // the new track started, and still require a second confirmation.
+            if (now - title_candidate.first_seen_ms > received + TRACK_RAPID_RESTART_MS) {
+                title_candidate.title[0] = '\0';
+            }
+            if (!title_candidate.title[0] && playback.text[0] && now - lyric_received_ms <= received &&
+                    now - lyric_received_ms <= TRACK_TITLE_CONFIRM_MS && !is_lyric_credit(playback.text)) {
+                remember_title(playback.text, "", "", lyric_received_ms);
+                previous_track_lyric[0] = '\0';
+            }
+        }
     } else if (playback.position_known && received != UINT32_MAX &&
             (expected > received ? expected - received : received - expected) >= SEEK_THRESHOLD_MS) {
         ++playback.seek_generation;
@@ -471,8 +538,8 @@ static void store_position(const esp_avrc_ct_cb_param_t *param)
     }
     taskEXIT_CRITICAL(&playback_lock);
     if (changed_track) {
-        ESP_LOGI(TAG, "AVRCP playback boundary position=%u ms duration=%u ms new_id=%u",
-                 (unsigned)received, (unsigned)duration, (unsigned)new_id_at_restart);
+        ESP_LOGI(TAG, "AVRCP playback boundary position=%u ms duration=%u ms new_id=%u duration_switch=%u",
+                 (unsigned)received, (unsigned)duration, (unsigned)new_id_at_restart, (unsigned)duration_switch);
         bt_speaker_request_metadata();
     }
 }

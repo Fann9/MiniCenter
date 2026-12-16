@@ -254,9 +254,10 @@ void lcd_lyrics_task(void *arg)
             const bool has_timed_lyrics = lcd_lrc_get_lines(&lrc, LRC_PATH, &player, &current, &next);
             const uint32_t metadata_interval = player.playing && !has_timed_lyrics ?
                                                LIVE_METADATA_POLL_MS : TRACK_METADATA_POLL_MS;
-            if (player.connected && (player.playing || !player.artist[0]) &&
-                    (!was_connected || (player.playing && !was_playing) ||
-                     now - last_track_request >= metadata_interval)) {
+            const bool regular_poll = (player.playing || !player.artist[0]) &&
+                                      (!was_connected || (player.playing && !was_playing) ||
+                                       now - last_track_request >= metadata_interval);
+            if (player.connected && (regular_poll || player.metadata_retry_due)) {
                 if (bt_speaker_request_metadata() == ESP_OK) {
                     last_track_request = now;
                 }
